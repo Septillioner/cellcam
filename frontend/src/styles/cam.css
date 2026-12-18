@@ -15,6 +15,8 @@
   --ok-soft: rgba(46, 194, 126, 0.18);
   --weld: #f08c24;
   --weld-soft: rgba(240, 140, 36, 0.18);
+  --angle-push: #f472b6;
+  --angle-torch: #22d3ee;
   --danger: #e5534b;
   --mono: "Cascadia Mono", "Consolas", "Courier New", monospace;
   --sans: "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -75,14 +77,31 @@ select:disabled {
 
 .cam-shell {
   display: grid;
-  grid-template-columns: 300px 1fr 305px;
-  grid-template-rows: 108px 1fr 44px 24px;
+  grid-template-columns: var(--left-panel-width, 300px) 4px 1fr 4px var(--right-panel-width, 310px);
+  grid-template-rows: 108px 1fr auto 44px 24px;
   height: 100vh;
   background: var(--bg-app);
 }
 
+.cam-shell.is-resizing {
+  cursor: col-resize;
+}
+
+.panel-resizer {
+  grid-row: 2;
+  background: var(--border);
+  cursor: col-resize;
+  transition: background 120ms ease;
+}
+
+.panel-resizer:hover,
+.panel-resizer.active {
+  background: var(--accent);
+}
+
 /* Header: Menu Bar + Document Tab Strip + Ribbon */
 .cam-header {
+  grid-row: 1;
   grid-column: 1 / -1;
   display: flex;
   flex-direction: column;
@@ -219,6 +238,50 @@ select:disabled {
   height: 1px;
   margin: 3px 4px;
   background: var(--border);
+}
+
+.menu-submenu-root {
+  position: relative;
+}
+
+.menu-submenu-trigger {
+  width: 100%;
+}
+
+.menu-item-arrow {
+  font-size: 10px;
+  color: var(--muted);
+  margin-left: 10px;
+}
+
+.menu-item-sub {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.menu-item:hover:not(:disabled) .menu-item-sub {
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.menu-submenu-pop {
+  display: none;
+  position: absolute;
+  top: -4px;
+  left: calc(100% - 2px);
+  min-width: 240px;
+  max-width: 340px;
+  padding: 4px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
+  z-index: 60;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.menu-submenu-root:hover > .menu-submenu-pop {
+  display: flex;
 }
 
 .qat-group {
@@ -384,6 +447,27 @@ select:disabled {
   flex-shrink: 0;
 }
 
+.doc-tab-close {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  margin-right: -4px;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.doc-tab-close:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--text);
+}
+
 .docbar-actions {
   display: inline-flex;
   align-items: center;
@@ -471,6 +555,7 @@ select:disabled {
 /* Side Panels */
 .cam-panel-left,
 .cam-panel-right {
+  grid-row: 2;
   display: flex;
   flex-direction: column;
   background: var(--bg-panel);
@@ -671,6 +756,7 @@ select:disabled {
 
 /* 3D Viewport */
 .cam-viewport {
+  grid-row: 2;
   position: relative;
   min-width: 0;
   min-height: 0;
@@ -768,6 +854,187 @@ select:disabled {
 .dro-line strong {
   color: var(--text);
   font-weight: 500;
+}
+
+.dro-angles {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 5px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.dro-angle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.angle-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.angle-swatch.push {
+  background: var(--angle-push);
+}
+
+.angle-swatch.torch {
+  background: var(--angle-torch);
+}
+
+/* Angle vs Time Projection Chart */
+.cam-angle-chart {
+  grid-row: 3;
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  height: 112px;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border);
+}
+
+.angle-chart-head {
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px;
+  background: var(--bg-titlebar);
+  border-bottom: 1px solid var(--border);
+  gap: 8px;
+}
+
+.angle-chart-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.angle-chart-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.angle-pill {
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 7px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  color: var(--muted);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.angle-pill.active {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.angle-pill strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.angle-chart-close {
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.angle-chart-close:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.angle-chart-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  background: var(--bg-input);
+}
+
+.angle-yaxis {
+  width: 34px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 3px 4px;
+  font-family: var(--mono);
+  font-size: 9px;
+  color: var(--muted);
+  text-align: right;
+  border-right: 1px solid var(--border);
+  background: var(--bg-panel);
+  flex-shrink: 0;
+}
+
+.angle-chart-canvas {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  cursor: crosshair;
+}
+
+.angle-chart-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.angle-chart-empty {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.angle-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: #e2e8f0;
+  pointer-events: none;
+}
+
+.angle-cursor-dot {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1.5px solid #0f1419;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.angle-cursor-dot.push {
+  background: var(--angle-push);
+}
+
+.angle-cursor-dot.torch {
+  background: var(--angle-torch);
 }
 
 .viewport-legend {
@@ -1273,6 +1540,7 @@ select:disabled {
 
 /* Playback Bar */
 .cam-playback {
+  grid-row: 4;
   grid-column: 1 / -1;
   display: flex;
   align-items: center;
@@ -1400,6 +1668,7 @@ select:disabled {
 
 /* Status Bar */
 .cam-statusbar {
+  grid-row: 5;
   grid-column: 1 / -1;
   display: flex;
   align-items: center;
@@ -1742,4 +2011,24 @@ select:disabled {
 
 .datum-preset-row .mini-btn {
   flex: 1;
+}
+
+.empty-state {
+  padding: 18px 12px;
+  font-size: 11px;
+  color: var(--muted);
+  text-align: center;
+  line-height: 1.5;
+}
+
+.modal-compact {
+  width: min(400px, calc(100vw - 24px));
+}
+
+.modal-message {
+  margin: 0;
+  padding: 8px 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
 }

@@ -86,6 +86,31 @@ export interface WorkspaceFileItem {
   modified: string;
 }
 
+export interface ServerCapabilities {
+  desktopMode: boolean;
+  recentFilesSupported: boolean;
+  configStore: string;
+}
+
+export interface RecentFileItem {
+  id: string;
+  name: string;
+  format: "tp" | "ls" | "ccm";
+  folder: string;
+  lastOpened: string;
+  exists: boolean;
+}
+
+export interface OpenDocumentTab {
+  key: string;
+  name: string;
+  folder?: string;
+  format: "tp" | "ls" | "ccm";
+  origin: "desktop" | "workspace" | "local";
+  fileId?: string;
+  recentId?: string;
+}
+
 export interface ToolOffset {
   frame: ToolFrameMode;
   dx: number;
@@ -270,6 +295,9 @@ export interface CcmProjectFile {
     showGrid: boolean;
     showShadow: boolean;
     showVirtualObjects: boolean;
+    showPushAngle?: boolean;
+    showTorchAngle?: boolean;
+    showAngleChart?: boolean;
     playbackRate: number;
     loopPlayback: boolean;
   };

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  Activity,
   Box,
   Check,
   Compass,
@@ -7,6 +8,7 @@ import {
   Download,
   Eye,
   FileCode2,
+  FileOutput,
   FilePlus2,
   Flame,
   FolderOpen,
@@ -26,17 +28,26 @@ import {
   Target,
   Undo2,
   Wrench,
+  X,
 } from "lucide-react";
 import { hasNonZeroOffset } from "../core/kinematics";
 import { useI18n } from "../i18n/I18nContext";
 import { SUPPORTED_LANGUAGES } from "../i18n/translations";
 import type { CamStore } from "../store/useCamStore";
+import type { OpenDocumentTab } from "../types/fanuc";
 
 interface TopToolbarProps {
   store: CamStore;
-  onOpenSaveOverwrite: () => void;
+  onOpenFile: () => void;
+  onOpenWorkpiece: () => void;
+  onOpenRecentFile: (id: string) => void;
+  onOpenWorkspaceFile: (name: string) => void;
+  onSwitchTab: (tab: OpenDocumentTab) => void;
+  onCloseTab: (key: string) => void;
+  onQuickSave: () => void;
   onOpenSaveAs: () => void;
   onOpenSaveCcm: () => void;
+  onOpenSaveCcmAs: () => void;
   openFileInputRef: React.RefObject<HTMLInputElement | null>;
 }
 
@@ -45,9 +56,16 @@ type MenuId = "file" | "edit" | "view" | "env";
 type MenuEntry =
   | { kind: "sep"; key: string }
   | {
+      kind: "submenu";
+      key: string;
+      label: string;
+      items: MenuEntry[];
+    }
+  | {
       kind: "item";
       key: string;
       label: string;
+      sublabel?: string;
       shortcut?: string;
       disabled?: boolean;
       checked?: boolean;
@@ -56,9 +74,16 @@ type MenuEntry =
 
 export const TopToolbar: React.FC<TopToolbarProps> = ({
   store,
-  onOpenSaveOverwrite,
+  onOpenFile,
+  onOpenWorkpiece,
+  onOpenRecentFile,
+  onOpenWorkspaceFile,
+  onSwitchTab,
+  onCloseTab,
+  onQuickSave,
   onOpenSaveAs,
   onOpenSaveCcm,
+  onOpenSaveCcmAs,
   openFileInputRef,
 }) => {
   const { lang, setLang, t } = useI18n();
@@ -68,8 +93,12 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
 
   const isVirtual = store.envMode === "virtual";
   const isOrtho = store.projectionMode === "ortho";
-  const hasTpSource = Boolean(store.sourceBase64 || (store.sourceMode === "server" && /\.tp$/i.test(store.sourceName)));
-  const canOverwrite = Boolean(store.sourceMode === "server" && /\.tp$/i.test(store.sourceName));
+  const hasTpSource = Boolean(
+    store.sourceFileId || store.sourceBase64 || (store.sourceMode === "server" && /\.tp$/i.test(store.sourceName))
+  );
+  const canOverwrite = Boolean(
+    store.sourceFileId || (store.sourceMode === "server" && /\.tp$/i.test(store.sourceName))
+  );
 
   const selectedProf = store.toolProfiles.find((p) => p.id === store.selectedProfileId);
   const toolSummary = selectedProf
@@ -96,13 +125,42 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
     };
   }, [openMenu]);
 
-  const handleQuickSave = () => {
-    if (canOverwrite) {
-      onOpenSaveOverwrite();
-    } else if (hasTpSource) {
-      onOpenSaveAs();
-    }
-  };
+  const recentItems: MenuEntry[] =
+    store.recentFiles.length > 0
+      ? [
+          ...store.recentFiles.map((item) => ({
+            kind: "item" as const,
+            key: `recent-${item.id}`,
+            label: item.name,
+            sublabel: item.folder,
+            disabled: !item.exists || store.busy,
+            onSelect: () => onOpenRecentFile(item.id),
+          })),
+          { kind: "sep" as const, key: "sep-recent-clear" },
+          {
+            kind: "item" as const,
+            key: "recent-clear",
+            label: t("menu.file.clearRecent"),
+            onSelect: () => void store.clearRecentFiles(),
+          },
+        ]
+      : [
+          {
+            kind: "item" as const,
+            key: "recent-empty",
+            label: t("menu.file.recentEmpty"),
+            disabled: true,
+            onSelect: () => {},
+          },
+        ];
+
+  const workspaceMenuItems: MenuEntry[] = store.workspaceFiles.map((f) => ({
+    kind: "item" as const,
+    key: `ws-${f.name}`,
+    label: f.name,
+    disabled: store.busy,
+    onSelect: () => onOpenWorkspaceFile(f.name),
+  }));
 
   const menus: Record<MenuId, { label: string; items: MenuEntry[] }> = {
     file: {
@@ -113,13 +171,35 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           key: "open",
           label: t("menu.file.open"),
           shortcut: "Ctrl+O",
-          onSelect: () => openFileInputRef.current?.click(),
+          onSelect: onOpenFile,
         },
+        {
+          kind: "submenu",
+          key: "recent",
+          label: t("menu.file.recent"),
+          items: recentItems,
+        },
+        ...(workspaceMenuItems.length > 0
+          ? [
+              {
+                kind: "submenu" as const,
+                key: "workspace",
+                label: t("menu.file.workspaceFiles"),
+                items: workspaceMenuItems,
+              },
+            ]
+          : []),
         {
           kind: "item",
           key: "workpiece",
           label: t("menu.file.workpiece"),
-          onSelect: () => workpieceFileRef.current?.click(),
+          onSelect: () => {
+            if (store.desktopMode) {
+              onOpenWorkpiece();
+            } else {
+              workpieceFileRef.current?.click();
+            }
+          },
         },
         {
           kind: "item",
@@ -134,14 +214,14 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           label: isVirtual ? t("menu.file.saveReal") : t("menu.file.save"),
           shortcut: "Ctrl+S",
           disabled: !canOverwrite || store.busy,
-          onSelect: onOpenSaveOverwrite,
+          onSelect: onQuickSave,
         },
         {
           kind: "item",
           key: "save-as",
           label: isVirtual ? t("menu.file.compileReal") : t("menu.file.saveAs"),
           shortcut: "Ctrl+Shift+S",
-          disabled: !hasTpSource || store.busy,
+          disabled: !store.activeProgram || store.busy,
           onSelect: onOpenSaveAs,
         },
         {
@@ -154,10 +234,33 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         },
         {
           kind: "item",
+          key: "save-ccm-as",
+          label: t("menu.file.saveCcmAs"),
+          disabled: !store.activeProgram || store.busy,
+          onSelect: onOpenSaveCcmAs,
+        },
+        {
+          kind: "item",
+          key: "export-tp",
+          label: t("menu.file.exportTp"),
+          disabled: !store.activeProgram || store.busy,
+          onSelect: () => void store.exportTp(),
+        },
+        {
+          kind: "item",
           key: "export-ls",
           label: t("menu.file.exportLs"),
-          disabled: !store.activeProgram,
-          onSelect: store.downloadLs,
+          disabled: !store.activeProgram || store.busy,
+          onSelect: () => void store.downloadLs(),
+        },
+        { kind: "sep", key: "sep-file-2" },
+        {
+          kind: "item",
+          key: "close-tab",
+          label: t("menu.file.closeTab"),
+          shortcut: "Ctrl+W",
+          disabled: !store.activeTabKey || store.busy,
+          onSelect: () => onCloseTab(store.activeTabKey),
         },
       ],
     },
@@ -289,6 +392,28 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           checked: store.showVirtualObjects,
           onSelect: () => store.setShowVirtualObjects(!store.showVirtualObjects),
         },
+        { kind: "sep", key: "sep-view-weld" },
+        {
+          kind: "item",
+          key: "push-angle",
+          label: t("menu.view.pushAngle"),
+          checked: store.showPushAngle,
+          onSelect: () => store.setShowPushAngle(!store.showPushAngle),
+        },
+        {
+          kind: "item",
+          key: "torch-angle",
+          label: t("menu.view.torchAngle"),
+          checked: store.showTorchAngle,
+          onSelect: () => store.setShowTorchAngle(!store.showTorchAngle),
+        },
+        {
+          kind: "item",
+          key: "angle-chart",
+          label: t("menu.view.angleChart"),
+          checked: store.showAngleChart,
+          onSelect: () => store.setShowAngleChart(!store.showAngleChart),
+        },
         { kind: "sep", key: "sep-view-3" },
         ...SUPPORTED_LANGUAGES.map((entry) => ({
           kind: "item" as const,
@@ -334,26 +459,43 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
     },
   };
 
-  const docTabs: { name: string; format: "tp" | "ls" | "ccm"; isLocal: boolean }[] = store.workspaceFiles.map((f) => ({
-    name: f.name,
-    format: f.format,
-    isLocal: false,
-  }));
-
-  if (store.activeCcmName && !docTabs.some((tItem) => tItem.name === store.activeCcmName)) {
-    docTabs.unshift({ name: store.activeCcmName, format: "ccm", isLocal: true });
-  } else if (
-    !store.activeCcmName &&
-    store.sourceMode === "local" &&
-    store.sourceName &&
-    !docTabs.some((tItem) => tItem.name === store.sourceName)
-  ) {
-    docTabs.unshift({
-      name: store.sourceName,
-      format: /\.ls$/i.test(store.sourceName) ? "ls" : "tp",
-      isLocal: true,
+  const renderMenuItems = (items: MenuEntry[]) =>
+    items.map((entry) => {
+      if (entry.kind === "sep") {
+        return <div key={entry.key} className="menu-sep" />;
+      }
+      if (entry.kind === "submenu") {
+        return (
+          <div key={entry.key} className="menu-submenu-root">
+            <div className="menu-item menu-submenu-trigger">
+              <span className="menu-item-check" />
+              <span className="menu-item-label">{entry.label}</span>
+              <span className="menu-item-arrow">&#9656;</span>
+            </div>
+            <div className="menu-submenu-pop">{renderMenuItems(entry.items)}</div>
+          </div>
+        );
+      }
+      return (
+        <button
+          key={entry.key}
+          type="button"
+          className="menu-item"
+          disabled={entry.disabled}
+          onClick={() => {
+            setOpenMenu(null);
+            entry.onSelect();
+          }}
+        >
+          <span className="menu-item-check">{entry.checked ? <Check size={11} /> : null}</span>
+          <span className="menu-item-label">
+            {entry.label}
+            {entry.sublabel && <span className="menu-item-sub"> ({entry.sublabel})</span>}
+          </span>
+          {entry.shortcut && <span className="menu-item-shortcut">{entry.shortcut}</span>}
+        </button>
+      );
     });
-  }
 
   return (
     <header className="cam-header">
@@ -385,33 +527,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
                     {def.label}
                   </button>
 
-                  {isOpen && (
-                    <div className="menu-dropdown">
-                      {def.items.map((entry) => {
-                        if (entry.kind === "sep") {
-                          return <div key={entry.key} className="menu-sep" />;
-                        }
-                        return (
-                          <button
-                            key={entry.key}
-                            type="button"
-                            className="menu-item"
-                            disabled={entry.disabled}
-                            onClick={() => {
-                              setOpenMenu(null);
-                              entry.onSelect();
-                            }}
-                          >
-                            <span className="menu-item-check">
-                              {entry.checked ? <Check size={11} /> : null}
-                            </span>
-                            <span className="menu-item-label">{entry.label}</span>
-                            {entry.shortcut && <span className="menu-item-shortcut">{entry.shortcut}</span>}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
+                  {isOpen && <div className="menu-dropdown">{renderMenuItems(def.items)}</div>}
                 </div>
               );
             })}
@@ -424,7 +540,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               type="button"
               className="qat-btn"
               title={t("qat.open")}
-              onClick={() => openFileInputRef.current?.click()}
+              onClick={onOpenFile}
             >
               <FolderOpen size={13} />
             </button>
@@ -433,7 +549,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               className="qat-btn"
               title={isVirtual ? t("qat.saveReal") : t("qat.save")}
               disabled={!hasTpSource || store.busy}
-              onClick={handleQuickSave}
+              onClick={onQuickSave}
             >
               <Save size={13} />
             </button>
@@ -441,7 +557,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               type="button"
               className="qat-btn"
               title={isVirtual ? t("qat.compileReal") : t("qat.saveAs")}
-              disabled={!hasTpSource || store.busy}
+              disabled={!store.activeProgram || store.busy}
               onClick={onOpenSaveAs}
             >
               <FilePlus2 size={13} />
@@ -458,9 +574,18 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             <button
               type="button"
               className="qat-btn"
+              title={t("qat.exportTp")}
+              disabled={!store.activeProgram || store.busy}
+              onClick={() => void store.exportTp()}
+            >
+              <FileOutput size={13} />
+            </button>
+            <button
+              type="button"
+              className="qat-btn"
               title={t("qat.exportLs")}
-              disabled={!store.activeProgram}
-              onClick={store.downloadLs}
+              disabled={!store.activeProgram || store.busy}
+              onClick={() => void store.downloadLs()}
             >
               <Download size={13} />
             </button>
@@ -523,25 +648,33 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
 
       <div className="cam-docbar">
         <div className="doc-tabs">
-          {docTabs.map((tab) => {
+          {store.openTabs.map((tab) => {
             const isCcm = tab.format === "ccm";
-            const isActive = store.activeCcmName
-              ? tab.name === store.activeCcmName
-              : tab.name === store.sourceName &&
-                ((tab.isLocal && store.sourceMode === "local") || (!tab.isLocal && store.sourceMode === "server"));
+            const isActive = tab.key === store.activeTabKey;
             return (
-              <button
-                key={`${tab.isLocal ? "local" : "srv"}-${tab.name}`}
-                type="button"
+              <div
+                key={tab.key}
                 className={`doc-tab ${isCcm ? "is-ccm" : ""} ${isActive ? "active" : ""} ${isActive && isVirtual ? "virtual" : ""}`}
+                title={tab.folder ? `${tab.folder}/${tab.name}` : tab.name}
                 onClick={() => {
-                  if (!isActive && !tab.isLocal) void store.openWorkspaceFile(tab.name);
+                  if (!isActive) onSwitchTab(tab);
                 }}
               >
                 {isCcm ? <Package size={12} /> : <FileCode2 size={12} />}
                 <span className="doc-tab-name">{tab.name}</span>
                 {isActive && store.dirtyCount > 0 && <span className="doc-dirty-dot" />}
-              </button>
+                <button
+                  type="button"
+                  className="doc-tab-close"
+                  title={t("tab.close")}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCloseTab(tab.key);
+                  }}
+                >
+                  <X size={11} />
+                </button>
+              </div>
             );
           })}
         </div>
@@ -559,8 +692,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           <button
             type="button"
             className="qat-btn"
-            title={t("qat.openLocal")}
-            onClick={() => openFileInputRef.current?.click()}
+            title={t("qat.open")}
+            onClick={onOpenFile}
           >
             <Plus size={13} />
           </button>
@@ -730,6 +863,41 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             </button>
           </div>
           <div className="ribbon-label">{t("ribbon.camera")}</div>
+        </div>
+
+        <div className="ribbon-sep" />
+
+        <div className="ribbon-group">
+          <div className="ribbon-controls">
+            <button
+              type="button"
+              className={`ribbon-btn ${store.showPushAngle ? "active" : ""}`}
+              title={t("ribbon.btn.pushAngleTitle")}
+              onClick={() => store.setShowPushAngle(!store.showPushAngle)}
+            >
+              <span className="angle-swatch push" />
+              <span>{t("ribbon.btn.pushAngle")}</span>
+            </button>
+            <button
+              type="button"
+              className={`ribbon-btn ${store.showTorchAngle ? "active" : ""}`}
+              title={t("ribbon.btn.torchAngleTitle")}
+              onClick={() => store.setShowTorchAngle(!store.showTorchAngle)}
+            >
+              <span className="angle-swatch torch" />
+              <span>{t("ribbon.btn.torchAngle")}</span>
+            </button>
+            <button
+              type="button"
+              className={`ribbon-btn ${store.showAngleChart ? "active" : ""}`}
+              title={t("ribbon.btn.angleChartTitle")}
+              onClick={() => store.setShowAngleChart(!store.showAngleChart)}
+            >
+              <Activity size={15} />
+              <span>{t("ribbon.btn.angleChart")}</span>
+            </button>
+          </div>
+          <div className="ribbon-label">{t("ribbon.weldView")}</div>
         </div>
 
         <div className="ribbon-sep" />

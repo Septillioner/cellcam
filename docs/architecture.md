@@ -4,17 +4,23 @@
 
 ```text
 cellcam/
-├── .gitignore                 # Excludes .tp/.ls/.ccm/.stl/.obj, tool_profiles.json, and data/
+├── .gitignore                 # Excludes .tp/.ls/.ccm/.stl/.obj, tool_profiles.json, /dist, data/
+├── .env.dev                   # Local dev host/port/log defaults for dev.bat
 ├── PMAP.md                    # Agent project memory map
 ├── README.md                  # Quick start and documentation index
-├── start_cellcam.bat          # Windows launcher (auto-builds dist/ and starts backend)
-├── data/                      # Git-ignored runtime directory (.TP, .LS, .ccm, tool_profiles.json)
+├── start_cellcam.bat          # Windows desktop launcher (auto-builds dist/ and opens --app window)
+├── dev.bat                    # Windows dev launcher (backend + Vite HMR using .env.dev)
+├── build_exe.bat              # Local Windows script to build dist/CellCAM.exe
+├── data/                      # Optional local sample/workspace folder (git-ignored)
 ├── docs/                      # Detailed documentation
 ├── backend/
-│   ├── server.py              # ThreadingHTTPServer serving frontend/dist/ and /api/*
+│   ├── app_paths.py           # Standard OS directories (%APPDATA%, %LOCALAPPDATA%, Documents)
+│   ├── desktop_dialogs.py     # Native OS Open / Save As dialogs via stdlib tkinter
+│   ├── recent_files.py        # Persistent MRU recent files & last directory store
+│   ├── server.py              # ThreadingHTTPServer, --app window launcher, and /api/* routes
 │   ├── tp_codec.py            # FANUC .TP LZSS codec and section parser/encoder
 │   ├── ccm_project.py         # .ccm (cellcam-project v1) schema validator and atomic store
-│   └── tool_profiles.py       # Persistent tool_profiles.json store
+│   └── tool_profiles.py       # Persistent AppData tool_profiles.json store
 └── frontend/
     ├── package.json
     ├── vite.config.ts         # Dev proxy (/api -> http://127.0.0.1:8888)
@@ -35,6 +41,7 @@ cellcam/
         ├── viewport/
         │   ├── CamViewport.tsx
         │   ├── ViewCube.tsx
+        │   ├── weldAngleBuilder.ts
         │   ├── pathBuilder.ts
         │   ├── torchBuilder.ts
         │   ├── datumBuilder.ts
@@ -42,8 +49,10 @@ cellcam/
         └── components/
             ├── TopToolbar.tsx
             ├── SaveDialog.tsx
+            ├── UnsavedDialog.tsx
             ├── ProgramTreePanel.tsx
             ├── InspectorPanel.tsx
+            ├── AngleTimelineChart.tsx
             ├── PlaybackBar.tsx
             ├── ViewportHud.tsx
             └── StatusBar.tsx
@@ -54,10 +63,12 @@ cellcam/
 - **`tp_codec.py`:** Implements FANUC `.TP` decompression and re-compression from scratch using Python's standard library.
   - Pre-fills the 4096-byte LZSS ring buffer with `0x00` and initial write position `4078`.
   - Parses `/ATTR`, `/MN`, `/POS`, and `/APPL` binary sections using big-endian integers and floats, preserving secondary position group blocks (such as `GP=0x05` / 8-byte GP3 tail after the 36-byte GP1 cartesian block).
-  - Re-encodes edited `P[n]` coordinates and motion instructions back into valid binary `.TP` containers.
-- **`tool_profiles.py`:** Stores named virtual torch error profiles (`id`, `name`, `frame`, `scope`, `dx`, `dy`, `dz`, `dw`, `dp`, `dr`, `updatedAt`) inside `tool_profiles.json` in `data_dir` via atomic temp-file writes (`os.replace`).
+  - Re-encodes edited `P[n]` coordinates and motion instructions back into valid binary `.TP` containers, and supports synthesizing fresh `.TP` binaries (`encode_new_tp`) when exporting from ASCII `.LS` programs.
+- **`app_paths.py` & `recent_files.py`:** Implements standard desktop OS directory placement (`%APPDATA%\CellCAM\config` for `tool_profiles.json` and `recent_files.json`, `%LOCALAPPDATA%\CellCAM\logs\cellcam.log`, and `~/Documents/CellCAM` as default user dialog folder), automatically migrating legacy `data/tool_profiles.json` on first run.
+- **`desktop_dialogs.py`:** Serialized stdlib `tkinter.filedialog` wrapper exposing native OS Open / Save As dialogs for `.TP`, `.LS`, `.ccm`, and `.STL`/`.OBJ` files on loopback desktop sessions.
+- **`tool_profiles.py`:** Stores named virtual torch error profiles (`id`, `name`, `frame`, `scope`, `dx`, `dy`, `dz`, `dw`, `dp`, `dr`, `updatedAt`) inside `config_dir/tool_profiles.json` via atomic temp-file writes (`os.replace`).
 - **`ccm_project.py`:** Validates and atomically writes `.ccm` workspace files.
-- **`server.py`:** Serves built assets from `frontend/dist/` and exposes REST endpoints under `/api/`. All filenames pass `SAFE_FILENAME_RE` and `os.path.realpath` sandbox checks inside `data_dir`.
+- **`server.py`:** Serves built assets from `frontend/dist/`, launches Edge/Chrome `--app` standalone window, and restricts native dialogs / file handles (`fileId`) strictly to loopback clients (`127.0.0.1` / `::1`).
 
 ## Real vs. Virtual Environment Model
 

@@ -1,19 +1,48 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AngleTimelineChart } from "./components/AngleTimelineChart";
 import { InspectorPanel } from "./components/InspectorPanel";
 import { PlaybackBar } from "./components/PlaybackBar";
 import { ProgramTreePanel } from "./components/ProgramTreePanel";
 import { SaveDialog, type SaveDialogMode } from "./components/SaveDialog";
 import { StatusBar } from "./components/StatusBar";
 import { TopToolbar } from "./components/TopToolbar";
+import { UnsavedDialog } from "./components/UnsavedDialog";
 import { ViewportHud } from "./components/ViewportHud";
+import { useI18n } from "./i18n/I18nContext";
 import { useCamStore } from "./store/useCamStore";
+import type { OpenDocumentTab } from "./types/fanuc";
 import { CamViewport } from "./viewport/CamViewport";
 import type { ShadowDataInput } from "./viewport/pathBuilder";
 
+const LEFT_WIDTH_KEY = "cellcam.layout.leftWidth";
+const RIGHT_WIDTH_KEY = "cellcam.layout.rightWidth";
+const DEFAULT_LEFT_WIDTH = 300;
+const DEFAULT_RIGHT_WIDTH = 310;
+const MIN_PANEL_WIDTH = 220;
+const MAX_PANEL_WIDTH = 520;
+
+function loadPanelWidth(storageKey: string, fallback: number): number {
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    const parsed = raw ? Number(raw) : NaN;
+    if (Number.isFinite(parsed)) {
+      return Math.max(MIN_PANEL_WIDTH, Math.min(MAX_PANEL_WIDTH, parsed));
+    }
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+  return fallback;
+}
+
 export const App: React.FC = () => {
+  const { t } = useI18n();
   const store = useCamStore();
   const [dragOver, setDragOver] = useState(false);
   const [saveDialogMode, setSaveDialogMode] = useState<SaveDialogMode>(null);
+  const [pendingAction, setPendingAction] = useState<(() => Promise<void> | void) | null>(null);
+  const [leftWidth, setLeftWidth] = useState<number>(() => loadPanelWidth(LEFT_WIDTH_KEY, DEFAULT_LEFT_WIDTH));
+  const [rightWidth, setRightWidth] = useState<number>(() => loadPanelWidth(RIGHT_WIDTH_KEY, DEFAULT_RIGHT_WIDTH));
+  const [resizingSide, setResizingSide] = useState<"left" | "right" | null>(null);
   const openFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const shadowData: ShadowDataInput | null = useMemo(() => {
@@ -25,6 +54,65 @@ export const App: React.FC = () => {
       isRealShadow: store.shadowPoints.isRealShadow,
     };
   }, [store.shadowPoints]);
+
+  useEffect(() => {
+    const docLabel = store.activeCcmName || store.sourceName || t("tab.untitled");
+    const dirtyPrefix = store.dirtyCount > 0 ? "* " : "";
+    const envBadge = store.envMode === "virtual" ? t("env.virtualShort") : t("env.realShort");
+    document.title = `${dirtyPrefix}${docLabel} - CellCAM [${envBadge}]`;
+  }, [store.activeCcmName, store.dirtyCount, store.envMode, store.sourceName, t]);
+
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (store.dirtyCount > 0) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [store.dirtyCount]);
+
+  useEffect(() => {
+    if (!resizingSide) return;
+    const onPointerMove = (e: PointerEvent) => {
+      if (resizingSide === "left") {
+        const next = Math.max(MIN_PANEL_WIDTH, Math.min(MAX_PANEL_WIDTH, e.clientX));
+        setLeftWidth(next);
+        try {
+          window.localStorage.setItem(LEFT_WIDTH_KEY, String(Math.round(next)));
+        } catch {
+          // Ignore storage errors.
+        }
+      } else {
+        const next = Math.max(MIN_PANEL_WIDTH, Math.min(MAX_PANEL_WIDTH, window.innerWidth - e.clientX));
+        setRightWidth(next);
+        try {
+          window.localStorage.setItem(RIGHT_WIDTH_KEY, String(Math.round(next)));
+        } catch {
+          // Ignore storage errors.
+        }
+      }
+    };
+    const onPointerUp = () => setResizingSide(null);
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+    };
+  }, [resizingSide]);
+
+  const guardDirtyAction = useCallback(
+    (action: () => Promise<void> | void) => {
+      if (store.dirtyCount > 0) {
+        setPendingAction(() => action);
+        return;
+      }
+      void action();
+    },
+    [store.dirtyCount]
+  );
 
   const handleTimeAdvance = useCallback(
     (nextTime: number, stopPlaying: boolean, lineNumber: number | null) => {
@@ -46,34 +134,148 @@ export const App: React.FC = () => {
     [store]
   );
 
-  const handleOpenSaveOverwrite = useCallback(() => {
-    if (!store.sourceName || store.sourceMode !== "server" || !/\.tp$/i.test(store.sourceName)) return;
-    setSaveDialogMode("overwrite");
-  }, [store.sourceMode, store.sourceName]);
+  const handleOpenFile = useCallback(() => {
+    guardDirtyAction(() => {
+      if (store.desktopMode) {
+        return store.openWithDesktopDialog();
+      }
+      openFileInputRef.current?.click();
+      return undefined;
+    });
+  }, [guardDirtyAction, store]);
+
+  const handleOpenWorkpiece = useCallback(() => {
+    if (store.desktopMode) {
+      void store.loadWorkpieceViaDialog();
+    }
+  }, [store]);
+
+  const handleOpenRecentFile = useCallback(
+    (id: string) => {
+      guardDirtyAction(() => store.openRecentFile(id));
+    },
+    [guardDirtyAction, store]
+  );
+
+  const handleOpenWorkspaceFile = useCallback(
+    (name: string) => {
+      guardDirtyAction(() => store.openWorkspaceFile(name));
+    },
+    [guardDirtyAction, store]
+  );
+
+  const handleSwitchTab = useCallback(
+    (tab: OpenDocumentTab) => {
+      guardDirtyAction(() => store.switchToTab(tab));
+    },
+    [guardDirtyAction, store]
+  );
+
+  const handleCloseTab = useCallback(
+    (key: string) => {
+      if (key === store.activeTabKey && store.dirtyCount > 0) {
+        setPendingAction(() => () => store.closeTab(key));
+        return;
+      }
+      void store.closeTab(key);
+    },
+    [store]
+  );
+
+  const saveActiveInPlace = useCallback(async (): Promise<boolean> => {
+    const canSaveTpDirect = Boolean(
+      store.sourceFileId || (store.sourceMode === "server" && /\.tp$/i.test(store.sourceName))
+    );
+    if (store.desktopMode) {
+      if (canSaveTpDirect && store.envMode === "real") {
+        return store.saveTp(store.sourceName, true);
+      }
+      if (canSaveTpDirect && store.envMode === "virtual") {
+        setSaveDialogMode("overwrite");
+        return false;
+      }
+      if (store.sourceBase64) {
+        return store.saveTpViaDialog();
+      }
+      if (store.activeCcmFileId) {
+        return store.saveCcmProject(store.activeCcmName || "project.ccm", true, Boolean(store.workpieceBuffer), false);
+      }
+      return store.saveCcmProject(store.sourceName || "project.ccm", false, Boolean(store.workpieceBuffer), true);
+    }
+
+    if (canSaveTpDirect) {
+      setSaveDialogMode("overwrite");
+      return false;
+    }
+    if (store.sourceBase64) {
+      setSaveDialogMode("saveAs");
+      return false;
+    }
+    if (store.activeProgram) {
+      setSaveDialogMode("saveCcm");
+      return false;
+    }
+    return false;
+  }, [store]);
+
+  const handleQuickSave = useCallback(() => {
+    if (store.busy) return;
+    void saveActiveInPlace();
+  }, [saveActiveInPlace, store.busy]);
 
   const handleOpenSaveAs = useCallback(() => {
-    const hasTpSource = Boolean(store.sourceBase64 || (store.sourceMode === "server" && /\.tp$/i.test(store.sourceName)));
-    if (!hasTpSource) return;
+    if (!store.activeProgram || store.busy) return;
+    if (store.desktopMode && store.envMode === "real") {
+      void store.saveTpViaDialog();
+      return;
+    }
     setSaveDialogMode("saveAs");
-  }, [store.sourceBase64, store.sourceMode, store.sourceName]);
+  }, [store]);
 
   const handleOpenSaveCcm = useCallback(() => {
-    if (!store.activeProgram) return;
+    if (!store.activeProgram || store.busy) return;
+    if (store.desktopMode && store.activeCcmFileId && !store.workpieceBuffer) {
+      void store.saveCcmProject(store.activeCcmName || "project.ccm", true, false, false);
+      return;
+    }
     setSaveDialogMode("saveCcm");
-  }, [store.activeProgram]);
+  }, [store]);
+
+  const handleOpenSaveCcmAs = useCallback(() => {
+    if (!store.activeProgram || store.busy) return;
+    if (store.desktopMode && !store.workpieceBuffer) {
+      const stem = (store.activeCcmName || store.sourceName || "project").replace(/\.[^.]+$/, "");
+      void store.saveCcmProject(`${stem}.ccm`, false, false, true);
+      return;
+    }
+    setSaveDialogMode("saveCcm");
+  }, [store]);
 
   const handleConfirmSave = useCallback(
     async (targetName: string, overwrite: boolean) => {
-      await store.saveTp(targetName, overwrite);
-      setSaveDialogMode(null);
+      const ok = await store.saveTp(targetName, overwrite);
+      if (ok) setSaveDialogMode(null);
+    },
+    [store]
+  );
+
+  const handleBrowseSaveTp = useCallback(async () => {
+    const ok = await store.saveTpViaDialog();
+    if (ok) setSaveDialogMode(null);
+  }, [store]);
+
+  const handleDownloadTp = useCallback(
+    async (targetName: string) => {
+      const ok = await store.downloadTp(targetName);
+      if (ok) setSaveDialogMode(null);
     },
     [store]
   );
 
   const handleConfirmCcm = useCallback(
-    async (targetName: string, overwrite: boolean, embedWorkpiece: boolean) => {
-      await store.saveCcmProject(targetName, overwrite, embedWorkpiece);
-      setSaveDialogMode(null);
+    async (targetName: string, overwrite: boolean, embedWorkpiece: boolean, useDialog = false) => {
+      const ok = await store.saveCcmProject(targetName, overwrite, embedWorkpiece, useDialog);
+      if (ok) setSaveDialogMode(null);
     },
     [store]
   );
@@ -86,34 +288,51 @@ export const App: React.FC = () => {
     [store]
   );
 
+  const handleUnsavedSave = useCallback(async () => {
+    const action = pendingAction;
+    const saved = await saveActiveInPlace();
+    if (saved) {
+      setPendingAction(null);
+      if (action) void action();
+    } else {
+      setPendingAction(null);
+    }
+  }, [pendingAction, saveActiveInPlace]);
+
+  const handleUnsavedDiscard = useCallback(() => {
+    const action = pendingAction;
+    setPendingAction(null);
+    if (action) void action();
+  }, [pendingAction]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (saveDialogMode !== null) return;
+      if (saveDialogMode !== null || pendingAction !== null) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
 
       const lower = e.key.toLowerCase();
       if ((e.ctrlKey || e.metaKey) && lower === "o") {
         e.preventDefault();
-        openFileInputRef.current?.click();
+        handleOpenFile();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && lower === "w") {
+        e.preventDefault();
+        if (store.activeTabKey && !store.busy) handleCloseTab(store.activeTabKey);
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && lower === "c") {
         e.preventDefault();
-        if (store.activeProgram && !store.busy) setSaveDialogMode("saveCcm");
+        handleOpenSaveCcm();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && lower === "s") {
         e.preventDefault();
-        const hasTpSource = Boolean(
-          store.sourceBase64 || (store.sourceMode === "server" && /\.tp$/i.test(store.sourceName))
-        );
-        if (!hasTpSource || store.busy) return;
-        const canOverwrite = Boolean(store.sourceMode === "server" && /\.tp$/i.test(store.sourceName));
-        if (e.shiftKey || !canOverwrite) {
-          setSaveDialogMode("saveAs");
+        if (e.shiftKey) {
+          handleOpenSaveAs();
         } else {
-          setSaveDialogMode("overwrite");
+          handleQuickSave();
         }
         return;
       }
@@ -152,7 +371,16 @@ export const App: React.FC = () => {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [saveDialogMode, store]);
+  }, [
+    handleCloseTab,
+    handleOpenFile,
+    handleOpenSaveAs,
+    handleOpenSaveCcm,
+    handleQuickSave,
+    pendingAction,
+    saveDialogMode,
+    store,
+  ]);
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -162,21 +390,41 @@ export const App: React.FC = () => {
     if (/\.(stl|obj)$/i.test(file.name)) {
       void store.loadWorkpieceFile(file);
     } else {
-      void store.openLocalProgramFile(file);
+      guardDirtyAction(() => store.openLocalProgramFile(file));
     }
   };
 
+  const shellStyle = {
+    "--left-panel-width": `${leftWidth}px`,
+    "--right-panel-width": `${rightWidth}px`,
+  } as React.CSSProperties;
+
   return (
-    <div className="cam-shell">
+    <div className={`cam-shell ${resizingSide ? "is-resizing" : ""}`} style={shellStyle}>
       <TopToolbar
         store={store}
-        onOpenSaveOverwrite={handleOpenSaveOverwrite}
+        onOpenFile={handleOpenFile}
+        onOpenWorkpiece={handleOpenWorkpiece}
+        onOpenRecentFile={handleOpenRecentFile}
+        onOpenWorkspaceFile={handleOpenWorkspaceFile}
+        onSwitchTab={handleSwitchTab}
+        onCloseTab={handleCloseTab}
+        onQuickSave={handleQuickSave}
         onOpenSaveAs={handleOpenSaveAs}
         onOpenSaveCcm={handleOpenSaveCcm}
+        onOpenSaveCcmAs={handleOpenSaveCcmAs}
         openFileInputRef={openFileInputRef}
       />
 
       <ProgramTreePanel store={store} />
+
+      <div
+        className={`panel-resizer ${resizingSide === "left" ? "active" : ""}`}
+        onPointerDown={(e) => {
+          e.preventDefault();
+          setResizingSide("left");
+        }}
+      />
 
       <main
         className={`cam-viewport ${dragOver ? "drag-over" : ""}`}
@@ -203,6 +451,8 @@ export const App: React.FC = () => {
           showTorch={store.showTorch}
           showLabels={store.showLabels}
           showGrid={store.showGrid}
+          showPushAngle={store.showPushAngle}
+          showTorchAngle={store.showTorchAngle}
           gizmoMode={store.gizmoMode}
           selectedPosId={store.selectedPosId}
           activeLineNumber={store.activeLineNumber}
@@ -222,7 +472,17 @@ export const App: React.FC = () => {
         <ViewportHud store={store} />
       </main>
 
+      <div
+        className={`panel-resizer ${resizingSide === "right" ? "active" : ""}`}
+        onPointerDown={(e) => {
+          e.preventDefault();
+          setResizingSide("right");
+        }}
+      />
+
       <InspectorPanel store={store} />
+
+      <AngleTimelineChart store={store} />
 
       <PlaybackBar store={store} />
 
@@ -230,8 +490,10 @@ export const App: React.FC = () => {
 
       <SaveDialog
         mode={saveDialogMode}
+        desktopMode={store.desktopMode}
         sourceName={store.sourceName}
         activeCcmName={store.activeCcmName}
+        activeCcmFileId={store.activeCcmFileId}
         envMode={store.envMode}
         toolOffset={store.toolOffset}
         virtualCount={store.virtualDatums.length}
@@ -242,8 +504,19 @@ export const App: React.FC = () => {
           if (!store.busy) setSaveDialogMode(null);
         }}
         onConfirm={handleConfirmSave}
+        onBrowseSaveTp={() => void handleBrowseSaveTp()}
+        onDownloadTp={(name) => void handleDownloadTp(name)}
         onConfirmCcm={handleConfirmCcm}
         onDownloadCcm={handleDownloadCcm}
+      />
+
+      <UnsavedDialog
+        open={pendingAction !== null}
+        docName={store.activeCcmName || store.sourceName || t("tab.untitled")}
+        busy={store.busy}
+        onSave={() => void handleUnsavedSave()}
+        onDiscard={handleUnsavedDiscard}
+        onCancel={() => setPendingAction(null)}
       />
     </div>
   );

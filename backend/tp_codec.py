@@ -744,6 +744,10 @@ def _build_non_motion_record(line: dict[str, Any], orig_rec: bytearray | None) -
 
     if orig_rec is not None:
         return _wrap_comment(bytearray(orig_rec), commented)
+    fallback_txt = str(line.get("text", "")).strip()
+    if fallback_txt:
+        rec = bytearray((OPCODE_REMARK,)) + fallback_txt.encode("ascii", errors="replace") + b"\x00"
+        return _wrap_comment(rec, commented)
     raise TpCodecError(f"Cannot build new instruction of kind '{kind}'.")
 
 
@@ -752,6 +756,103 @@ def _build_new_cartesian_pos_record(pid: int, pos_edit: dict[str, Any], template
     base[0:2] = struct.pack(">H", pid)
     _apply_position_edit(base, pos_edit)
     return base
+
+
+DEFAULT_TRAILER = b"\xff\xff\x04\xff\xff"
+DEFAULT_OWNER = b"CELLCAM"
+
+
+def _build_default_attr_header(group_mask: int = 0x01) -> bytearray:
+    attr = bytearray(ATTR_MN_START)
+    attr[0:4] = b"\x00\x00\x03\x00"
+    attr[0x2C:0x2E] = SECTION_MARKER
+    attr[0x2E] = SECTION_ATTR
+    attr[ATTR_OWNER_OFFSET : ATTR_OWNER_OFFSET + len(DEFAULT_OWNER)] = DEFAULT_OWNER
+    now_dos = _pack_dos_now()
+    attr[ATTR_CREATE_OFFSET : ATTR_CREATE_OFFSET + 4] = now_dos
+    attr[ATTR_MODIFIED_OFFSET : ATTR_MODIFIED_OFFSET + 4] = now_dos
+    attr[ATTR_GROUP_MASK_OFFSET] = group_mask & 0xFF
+    attr[ATTR_MN_START - 3 : ATTR_MN_START - 1] = SECTION_MARKER
+    attr[ATTR_MN_START - 1] = SECTION_MN
+    return attr
+
+
+def _build_position_records(
+    edits: dict[str, Any],
+    existing_records: list[bytearray],
+) -> list[bytearray]:
+    template_cart: bytearray | None = None
+    pos_map: dict[int, bytearray] = {}
+    for rec in existing_records:
+        pid = struct.unpack(">H", rec[0:2])[0]
+        pos_map[pid] = rec
+        if template_cart is None and len(rec) >= CART_RECORD_MIN_LEN:
+            template_cart = rec
+
+    for pid_key in edits.get("deletedPositions") or []:
+        pos_map.pop(int(pid_key), None)
+
+    pos_edits = edits.get("positions") or {}
+    for pid_key, edit in pos_edits.items():
+        pid = int(pid_key)
+        if pid < 1 or pid > 65535:
+            raise TpCodecError(f"Invalid position id: {pid}")
+        if pid in pos_map:
+            _apply_position_edit(pos_map[pid], edit)
+        else:
+            pos_map[pid] = _build_new_cartesian_pos_record(pid, edit, template_cart)
+
+    return [pos_map[k] for k in sorted(pos_map.keys())]
+
+
+def _assemble_and_compress_tp(
+    attr: bytearray,
+    mn_records: list[bytearray],
+    pos_records: list[bytearray],
+    trailer: bytes,
+    new_prog_name: str | None,
+) -> bytes:
+    if new_prog_name:
+        clean_name = new_prog_name.upper().encode("ascii", errors="ignore")[:ATTR_NAME_LEN]
+        attr[ATTR_NAME_OFFSET : ATTR_NAME_OFFSET + ATTR_NAME_LEN] = clean_name.ljust(ATTR_NAME_LEN, b"\x00")
+    attr[ATTR_MODIFIED_OFFSET : ATTR_MODIFIED_OFFSET + 4] = _pack_dos_now()
+    attr[ATTR_LINE_COUNT_OFFSET : ATTR_LINE_COUNT_OFFSET + 4] = struct.pack(">I", len(mn_records))
+
+    rebuilt = bytearray(attr)
+    for rec in mn_records:
+        rebuilt.extend(struct.pack(">H", len(rec)))
+        rebuilt.extend(rec)
+
+    rebuilt.extend(SECTION_MARKER + bytes((SECTION_POS,)))
+    for rec in pos_records:
+        rebuilt.extend(struct.pack(">H", len(rec)))
+        rebuilt.extend(rec)
+
+    rebuilt.extend(trailer)
+    return compress_tp(bytes(rebuilt))
+
+
+def encode_new_tp(edits: dict[str, Any], new_prog_name: str | None = None) -> bytes:
+    """Encodes edits from scratch into a valid compressed .TP binary (e.g., from .LS)."""
+    program_lines = edits.get("programLines")
+    if not isinstance(program_lines, list):
+        raise TpCodecError("programLines array is required to export a new .TP file.")
+
+    mn_records: list[bytearray] = []
+    for item in program_lines:
+        if item.get("kind") == "motion":
+            mn_records.append(_build_motion_record(item, None))
+        else:
+            mn_records.append(_build_non_motion_record(item, None))
+
+    pos_records = _build_position_records(edits, [])
+    return _assemble_and_compress_tp(
+        _build_default_attr_header(),
+        mn_records,
+        pos_records,
+        DEFAULT_TRAILER,
+        new_prog_name,
+    )
 
 
 def apply_edits_and_encode(original_tp_bytes: bytes, edits: dict[str, Any], new_prog_name: str | None = None) -> bytes:
@@ -783,45 +884,11 @@ def apply_edits_and_encode(original_tp_bytes: bytes, edits: dict[str, Any], new_
                 raise TpCodecError(f"Line number out of range: {ln}")
             _apply_motion_edit(orig_mn[ln - 1], edit)
 
-    template_cart: bytearray | None = None
-    pos_map: dict[int, bytearray] = {}
-    for rec in sections["pos_records"]:
-        pid = struct.unpack(">H", rec[0:2])[0]
-        pos_map[pid] = rec
-        if template_cart is None and len(rec) >= CART_RECORD_MIN_LEN:
-            template_cart = rec
-
-    for pid_key in edits.get("deletedPositions") or []:
-        pos_map.pop(int(pid_key), None)
-
-    pos_edits = edits.get("positions") or {}
-    for pid_key, edit in pos_edits.items():
-        pid = int(pid_key)
-        if pid < 1 or pid > 65535:
-            raise TpCodecError(f"Invalid position id: {pid}")
-        if pid in pos_map:
-            _apply_position_edit(pos_map[pid], edit)
-        else:
-            pos_map[pid] = _build_new_cartesian_pos_record(pid, edit, template_cart)
-
-    sections["pos_records"] = [pos_map[k] for k in sorted(pos_map.keys())]
-
-    attr = sections["attr"]
-    if new_prog_name:
-        clean_name = new_prog_name.upper().encode("ascii", errors="ignore")[:ATTR_NAME_LEN]
-        attr[ATTR_NAME_OFFSET : ATTR_NAME_OFFSET + ATTR_NAME_LEN] = clean_name.ljust(ATTR_NAME_LEN, b"\x00")
-    attr[ATTR_MODIFIED_OFFSET : ATTR_MODIFIED_OFFSET + 4] = _pack_dos_now()
-    attr[ATTR_LINE_COUNT_OFFSET : ATTR_LINE_COUNT_OFFSET + 4] = struct.pack(">I", len(sections["mn_records"]))
-
-    rebuilt = bytearray(attr)
-    for rec in sections["mn_records"]:
-        rebuilt.extend(struct.pack(">H", len(rec)))
-        rebuilt.extend(rec)
-
-    rebuilt.extend(SECTION_MARKER + bytes((SECTION_POS,)))
-    for rec in sections["pos_records"]:
-        rebuilt.extend(struct.pack(">H", len(rec)))
-        rebuilt.extend(rec)
-
-    rebuilt.extend(sections["trailer"])
-    return compress_tp(bytes(rebuilt))
+    pos_records = _build_position_records(edits, sections["pos_records"])
+    return _assemble_and_compress_tp(
+        sections["attr"],
+        sections["mn_records"],
+        pos_records,
+        sections["trailer"],
+        new_prog_name,
+    )

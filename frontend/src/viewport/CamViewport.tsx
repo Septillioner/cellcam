@@ -5,6 +5,7 @@ import { TransformControls } from "three/examples/jsm/controls/TransformControls
 import { CAMERA_PRESET_DIRS, SIM_CONSTANTS, VIEWPORT_CONSTANTS } from "../config/constants";
 import { normalizeAngleDeg } from "../core/kinematics";
 import { evaluateAtTime } from "../core/trajectory";
+import { resolvePoseReferenceDatum } from "../core/weldGeometry";
 import type {
   CameraPresetKey,
   CameraStepDir,
@@ -21,6 +22,7 @@ import { buildDatumScene, type BuiltDatumScene } from "./datumBuilder";
 import { buildPathScene, type BuiltPathScene, type ShadowDataInput } from "./pathBuilder";
 import { buildWeldingTorch, type TorchRig } from "./torchBuilder";
 import { ViewCube } from "./ViewCube";
+import { buildWeldAngleOverlay, type WeldAngleOverlay } from "./weldAngleBuilder";
 import { createWorkpieceFromBuffer, type LoadedWorkpiece } from "./workpieceLoader";
 
 interface CamViewportProps {
@@ -39,6 +41,8 @@ interface CamViewportProps {
   showTorch: boolean;
   showLabels: boolean;
   showGrid: boolean;
+  showPushAngle: boolean;
+  showTorchAngle: boolean;
   gizmoMode: GizmoMode;
   selectedPosId: number | null;
   activeLineNumber: number;
@@ -162,6 +166,8 @@ export const CamViewport: React.FC<CamViewportProps> = ({
   showTorch,
   showLabels,
   showGrid,
+  showPushAngle,
+  showTorchAngle,
   gizmoMode,
   selectedPosId,
   activeLineNumber,
@@ -190,6 +196,7 @@ export const CamViewport: React.FC<CamViewportProps> = ({
   const torchRef = useRef<TorchRig | null>(null);
   const pathSceneRef = useRef<BuiltPathScene | null>(null);
   const datumSceneRef = useRef<BuiltDatumScene | null>(null);
+  const angleOverlayRef = useRef<WeldAngleOverlay | null>(null);
   const workpieceRef = useRef<LoadedWorkpiece | null>(null);
   const cadGridRef = useRef<{ group: THREE.Group; dispose: () => void } | null>(null);
 
@@ -199,6 +206,8 @@ export const CamViewport: React.FC<CamViewportProps> = ({
 
   const latestPropsRef = useRef({
     trajectory,
+    evaluatedDatums,
+    selectedDatumId,
     currentTime,
     seekSeq,
     playing,
@@ -206,6 +215,8 @@ export const CamViewport: React.FC<CamViewportProps> = ({
     playbackRate,
     projectionMode,
     showTorch,
+    showPushAngle,
+    showTorchAngle,
     selectedPosId,
     activeLineNumber,
     onTimeAdvance,
@@ -216,6 +227,8 @@ export const CamViewport: React.FC<CamViewportProps> = ({
   });
   latestPropsRef.current = {
     trajectory,
+    evaluatedDatums,
+    selectedDatumId,
     currentTime,
     seekSeq,
     playing,
@@ -223,6 +236,8 @@ export const CamViewport: React.FC<CamViewportProps> = ({
     playbackRate,
     projectionMode,
     showTorch,
+    showPushAngle,
+    showTorchAngle,
     selectedPosId,
     activeLineNumber,
     onTimeAdvance,
@@ -341,6 +356,10 @@ export const CamViewport: React.FC<CamViewportProps> = ({
     const torch = buildWeldingTorch();
     scene.add(torch.root);
     torchRef.current = torch;
+
+    const angleOverlay = buildWeldAngleOverlay();
+    scene.add(angleOverlay.group);
+    angleOverlayRef.current = angleOverlay;
 
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
@@ -472,6 +491,11 @@ export const CamViewport: React.FC<CamViewportProps> = ({
       );
       datumSceneRef.current?.updateScreenScale(worldPerPx);
 
+      const refDatum = pose
+        ? resolvePoseReferenceDatum(state.evaluatedDatums, state.selectedDatumId, pose.line.posIndex)
+        : null;
+      angleOverlayRef.current?.update(pose, refDatum, worldPerPx, state.showTorchAngle, state.showPushAngle);
+
       if (viewCubeRef.current) {
         const e = activeCam.matrixWorldInverse.elements;
         viewCubeRef.current.style.transform = `matrix3d(${e[0]},${-e[1]},${e[2]},0,${-e[8]},${e[9]},${-e[10]},0,${-e[4]},${e[5]},${-e[6]},0,0,0,0,1)`;
@@ -490,6 +514,7 @@ export const CamViewport: React.FC<CamViewportProps> = ({
       transform.dispose();
       orbit.dispose();
       torch.dispose();
+      angleOverlay.dispose();
       cadGrid.dispose();
       bgTex.dispose();
       pathSceneRef.current?.dispose();

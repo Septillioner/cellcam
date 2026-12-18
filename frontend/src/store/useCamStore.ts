@@ -12,14 +12,26 @@ import {
 } from "../core/weldGeometry";
 import { useI18n } from "../i18n/I18nContext";
 import {
+  clearRecentFilesOnServer,
   deleteToolProfileOnServer,
+  exportLsWithDialog,
+  exportTpOnServer,
+  getCapabilities,
+  listRecentFiles,
   listToolProfiles,
   listWorkspaceFiles,
+  loadFileByHandle,
   loadWorkspaceFile,
+  openProgramWithDialog,
+  openRecentFileOnServer,
+  openWorkpieceWithDialog,
   parseTpBytesOnServer,
   saveCcmOnServer,
+  saveCcmWithDialog,
   saveToolProfileOnServer,
   saveTpOnServer,
+  saveTpWithDialog,
+  type LoadedProgramResponse,
 } from "../services/apiClient";
 import type {
   CameraPresetKey,
@@ -28,7 +40,9 @@ import type {
   EnvMode,
   GizmoMode,
   InspectorTab,
+  OpenDocumentTab,
   ProjectionMode,
+  RecentFileItem,
   ToolOffset,
   ToolProfile,
   ToolScope,
@@ -123,10 +137,17 @@ export type NewLineKind = "motion" | "remark" | "call" | "wait" | "blank";
 
 export function useCamStore() {
   const { lang, t } = useI18n();
+  const [desktopMode, setDesktopMode] = useState<boolean>(false);
   const [workspaceFiles, setWorkspaceFiles] = useState<WorkspaceFileItem[]>([]);
+  const [recentFiles, setRecentFiles] = useState<RecentFileItem[]>([]);
+  const [openTabs, setOpenTabs] = useState<OpenDocumentTab[]>([]);
+  const [activeTabKey, setActiveTabKey] = useState<string>("");
+
   const [sourceMode, setSourceMode] = useState<"server" | "local">("server");
   const [sourceName, setSourceName] = useState<string>("");
+  const [sourceFileId, setSourceFileId] = useState<string | null>(null);
   const [sourceBase64, setSourceBase64] = useState<string | null>(null);
+  const [activeFolder, setActiveFolder] = useState<string>("");
 
   const [originalReal, setOriginalReal] = useState<TpProgram | null>(null);
   const [realProgram, setRealProgram] = useState<TpProgram | null>(null);
@@ -152,8 +173,12 @@ export function useCamStore() {
   const [showLabels, setShowLabels] = useState<boolean>(true);
   const [showGrid, setShowGrid] = useState<boolean>(true);
   const [showVirtualObjects, setShowVirtualObjects] = useState<boolean>(true);
+  const [showPushAngle, setShowPushAngle] = useState<boolean>(true);
+  const [showTorchAngle, setShowTorchAngle] = useState<boolean>(true);
+  const [showAngleChart, setShowAngleChart] = useState<boolean>(true);
 
   const [activeCcmName, setActiveCcmName] = useState<string | null>(null);
+  const [activeCcmFileId, setActiveCcmFileId] = useState<string | null>(null);
   const [virtualDatums, setVirtualDatums] = useState<VirtualWeldDatum[]>([]);
   const [selectedDatumId, setSelectedDatumId] = useState<string | null>(null);
 
@@ -251,6 +276,7 @@ export function useCamStore() {
         if (!keepEnv) {
           setEnvMode("real");
           setActiveCcmName(null);
+          setActiveCcmFileId(null);
           const autos = extractAutoWeldDatums(cleanReal, t("datum.autoPrefix"));
           setVirtualDatums(autos);
           setSelectedDatumId(autos[0]?.id ?? null);
@@ -333,6 +359,9 @@ export function useCamStore() {
         setShowGrid(project.viewport.showGrid ?? true);
         setShowShadow(project.viewport.showShadow ?? true);
         setShowVirtualObjects(project.viewport.showVirtualObjects ?? true);
+        setShowPushAngle(project.viewport.showPushAngle ?? true);
+        setShowTorchAngle(project.viewport.showTorchAngle ?? true);
+        setShowAngleChart(project.viewport.showAngleChart ?? true);
         setPlaybackRate(project.viewport.playbackRate ?? 1);
         setLoopPlayback(project.viewport.loopPlayback ?? false);
       }
@@ -349,17 +378,87 @@ export function useCamStore() {
     [workspaceFiles]
   );
 
-  const didInitRef = useRef<boolean>(false);
-  const initProgramRef = useRef(initializeProgramState);
-  initProgramRef.current = initializeProgramState;
-  const applyCcmRef = useRef(applyCcmProject);
-  applyCcmRef.current = applyCcmProject;
+  const upsertOpenTab = useCallback((tab: OpenDocumentTab) => {
+    setOpenTabs((prev) => {
+      const idx = prev.findIndex((item) => item.key === tab.key);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = tab;
+        return next;
+      }
+      return [...prev, tab];
+    });
+    setActiveTabKey(tab.key);
+  }, []);
 
   const refreshFiles = useCallback(async () => {
     const files = await listWorkspaceFiles();
     setWorkspaceFiles(files);
+    if (desktopMode) {
+      try {
+        const recent = await listRecentFiles();
+        setRecentFiles(recent);
+      } catch {
+        // Recent list refresh is non-fatal when offline/non-loopback.
+      }
+    }
     return files;
-  }, []);
+  }, [desktopMode]);
+
+  const applyLoadedResponse = useCallback(
+    async (
+      res: LoadedProgramResponse,
+      origin: "desktop" | "workspace" | "local",
+      knownFiles?: WorkspaceFileItem[],
+      recentId?: string
+    ) => {
+      const fileId = res.fileId ?? null;
+      const folder = res.folder ?? "";
+      setActiveFolder(folder);
+
+      if (res.format === "ccm" && res.project) {
+        applyCcmProject(res.project, res.filename, knownFiles);
+        setSourceFileId(null);
+        setActiveCcmFileId(fileId);
+      } else {
+        const prog = res.format === "ls" ? parseLsText(res.text || "") : res.program!;
+        const mode: "server" | "local" = fileId || origin === "workspace" ? "server" : "local";
+        initializeProgramState(prog, res.filename, mode, res.rawBase64 ?? null, false);
+        setSourceFileId(fileId);
+        setActiveCcmFileId(null);
+      }
+
+      const key = fileId
+        ? `fid:${fileId}`
+        : origin === "workspace"
+          ? `ws:${res.filename}`
+          : `local:${res.filename}`;
+
+      upsertOpenTab({
+        key,
+        name: res.filename,
+        folder,
+        format: res.format,
+        origin,
+        fileId: fileId ?? undefined,
+        recentId,
+      });
+
+      if (origin !== "local") {
+        try {
+          const recent = await listRecentFiles();
+          setRecentFiles(recent);
+        } catch {
+          // Ignore when recent endpoint is disabled for remote browsers.
+        }
+      }
+    },
+    [applyCcmProject, initializeProgramState, upsertOpenTab]
+  );
+
+  const didInitRef = useRef<boolean>(false);
+  const applyLoadedRef = useRef(applyLoadedResponse);
+  applyLoadedRef.current = applyLoadedResponse;
 
   const openWorkspaceFile = useCallback(
     async (name: string) => {
@@ -367,20 +466,54 @@ export function useCamStore() {
       setStatusMessage({ text: "", isError: false });
       try {
         const res = await loadWorkspaceFile(name);
-        if (res.format === "ccm" && res.project) {
-          applyCcmProject(res.project, name);
-        } else {
-          const prog = res.format === "ls" ? parseLsText(res.text || "") : res.program!;
-          initializeProgramState(prog, name, "server", res.rawBase64 ?? null, false);
-        }
+        await applyLoadedResponse(res, "workspace");
       } catch (err) {
         setStatusMessage({ text: (err as Error).message, isError: true });
       } finally {
         setBusy(false);
       }
     },
-    [applyCcmProject, initializeProgramState]
+    [applyLoadedResponse]
   );
+
+  const openWithDesktopDialog = useCallback(async () => {
+    setBusy(true);
+    setStatusMessage({ text: "", isError: false });
+    try {
+      const res = await openProgramWithDialog(activeCcmFileId ?? sourceFileId);
+      if (res.cancelled) return;
+      await applyLoadedResponse(res, "desktop");
+    } catch (err) {
+      setStatusMessage({ text: (err as Error).message, isError: true });
+    } finally {
+      setBusy(false);
+    }
+  }, [activeCcmFileId, applyLoadedResponse, sourceFileId]);
+
+  const openRecentFile = useCallback(
+    async (recentId: string) => {
+      setBusy(true);
+      setStatusMessage({ text: "", isError: false });
+      try {
+        const res = await openRecentFileOnServer(recentId);
+        await applyLoadedResponse(res, "desktop", undefined, recentId);
+      } catch (err) {
+        setStatusMessage({ text: (err as Error).message, isError: true });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [applyLoadedResponse]
+  );
+
+  const clearRecentFiles = useCallback(async () => {
+    try {
+      const items = await clearRecentFilesOnServer();
+      setRecentFiles(items);
+    } catch (err) {
+      setStatusMessage({ text: (err as Error).message, isError: true });
+    }
+  }, []);
 
   const openLocalProgramFile = useCallback(
     async (file: File) => {
@@ -393,15 +526,18 @@ export function useCamStore() {
           if (parsed.format !== "cellcam-project" || parsed.version !== 1 || !parsed.program?.realProgram) {
             throw new Error(t("msg.invalidCcm"));
           }
-          applyCcmProject(parsed, file.name);
+          await applyLoadedResponse({ filename: file.name, format: "ccm", project: parsed }, "local");
         } else if (/\.ls$/i.test(file.name)) {
           const text = await file.text();
-          initializeProgramState(parseLsText(text), file.name, "local", null, false);
+          await applyLoadedResponse({ filename: file.name, format: "ls", text }, "local");
         } else {
           const buf = await file.arrayBuffer();
           const b64 = bytesToBase64(new Uint8Array(buf));
           const prog = await parseTpBytesOnServer(file.name, b64);
-          initializeProgramState(prog, file.name, "local", b64, false);
+          await applyLoadedResponse(
+            { filename: file.name, format: "tp", program: prog, rawBase64: b64 },
+            "local"
+          );
         }
       } catch (err) {
         setStatusMessage({ text: (err as Error).message, isError: true });
@@ -409,7 +545,69 @@ export function useCamStore() {
         setBusy(false);
       }
     },
-    [applyCcmProject, initializeProgramState]
+    [applyLoadedResponse, t]
+  );
+
+  const switchToTab = useCallback(
+    async (tab: OpenDocumentTab) => {
+      if (tab.key === activeTabKey) return;
+      setBusy(true);
+      setStatusMessage({ text: "", isError: false });
+      try {
+        if (tab.fileId) {
+          const res = await loadFileByHandle(tab.fileId);
+          await applyLoadedResponse(res, tab.origin);
+        } else if (tab.recentId) {
+          const res = await openRecentFileOnServer(tab.recentId);
+          await applyLoadedResponse(res, "desktop", undefined, tab.recentId);
+        } else if (tab.origin === "workspace") {
+          const res = await loadWorkspaceFile(tab.name);
+          await applyLoadedResponse(res, "workspace");
+        }
+      } catch (err) {
+        setStatusMessage({ text: (err as Error).message, isError: true });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [activeTabKey, applyLoadedResponse]
+  );
+
+  const closeTab = useCallback(
+    async (key: string) => {
+      const remaining = openTabs.filter((tab) => tab.key !== key);
+      setOpenTabs(remaining);
+      if (key !== activeTabKey) return;
+
+      const next = remaining[remaining.length - 1];
+      if (!next) {
+        setActiveTabKey("");
+        setOriginalReal(null);
+        setRealProgram(null);
+        setVirtualProgram(null);
+        setRealHistory({ past: [], future: [] });
+        setVirtHistory({ past: [], future: [] });
+        setSourceName("");
+        setSourceFileId(null);
+        setSourceBase64(null);
+        setActiveCcmName(null);
+        setActiveCcmFileId(null);
+        setActiveFolder("");
+        setVirtualDatums([]);
+        setSelectedDatumId(null);
+        setPlaying(false);
+        return;
+      }
+
+      if (next.fileId) {
+        const res = await loadFileByHandle(next.fileId);
+        await applyLoadedResponse(res, next.origin);
+      } else if (next.origin === "workspace") {
+        const res = await loadWorkspaceFile(next.name);
+        await applyLoadedResponse(res, "workspace");
+      }
+    },
+    [activeTabKey, applyLoadedResponse, openTabs]
   );
 
   useEffect(() => {
@@ -418,20 +616,37 @@ export function useCamStore() {
     let mounted = true;
     (async () => {
       try {
-        const [files, profs] = await Promise.all([listWorkspaceFiles(), listToolProfiles()]);
+        const [caps, files, profs] = await Promise.all([
+          getCapabilities().catch(() => ({ desktopMode: false, recentFilesSupported: false, configStore: "appdata" })),
+          listWorkspaceFiles(),
+          listToolProfiles(),
+        ]);
         if (!mounted) return;
+        setDesktopMode(caps.desktopMode);
         setWorkspaceFiles(files);
         setToolProfiles(profs);
+
+        let recent: RecentFileItem[] = [];
+        if (caps.recentFilesSupported) {
+          try {
+            recent = await listRecentFiles();
+            if (mounted) setRecentFiles(recent);
+          } catch {
+            recent = [];
+          }
+        }
+
+        const existingRecent = recent.find((item) => item.exists);
+        if (existingRecent) {
+          const res = await openRecentFileOnServer(existingRecent.id);
+          if (mounted) await applyLoadedRef.current(res, "desktop", files, existingRecent.id);
+          return;
+        }
+
         const firstTp = files.find((f) => f.format === "tp") || files[0];
         if (firstTp) {
           const res = await loadWorkspaceFile(firstTp.name);
-          if (!mounted) return;
-          if (res.format === "ccm" && res.project) {
-            applyCcmRef.current(res.project, firstTp.name, files);
-          } else {
-            const prog = res.format === "ls" ? parseLsText(res.text || "") : res.program!;
-            initProgramRef.current(prog, firstTp.name, "server", res.rawBase64 ?? null, false);
-          }
+          if (mounted) await applyLoadedRef.current(res, "workspace", files);
         }
       } catch (err) {
         if (mounted) setStatusMessage({ text: (err as Error).message, isError: true });
@@ -875,9 +1090,67 @@ export function useCamStore() {
     }
   }, [customToolPointIds, envMode, originalReal, realProgram, t, toolOffset, toolScope]);
 
+  const buildTpEditsPayload = useCallback((): Record<string, unknown> | null => {
+    if (!activeProgram) return null;
+    const positionsPayload: Record<string, unknown> = {};
+    const selectedIds = resolveScopePointIds(activeProgram, toolScope, customToolPointIds);
+    const applyErrorBack = envMode === "virtual" && hasNonZeroOffset(toolOffset);
+
+    for (const key of Object.keys(activeProgram.positions)) {
+      const pos = activeProgram.positions[key];
+      if (!pos || pos.kind !== "cartesian") continue;
+      if (applyErrorBack && selectedIds.has(pos.id)) {
+        positionsPayload[key] = {
+          ...transformPoseWithOffset(pos, toolOffset, toolOffset.frame, 1),
+          turns: pos.turns,
+        };
+      } else {
+        positionsPayload[key] = {
+          x: pos.x,
+          y: pos.y,
+          z: pos.z,
+          w: pos.w,
+          p: pos.p,
+          r: pos.r,
+          turns: pos.turns,
+        };
+      }
+    }
+    return { programLines: activeProgram.lines, positions: positionsPayload };
+  }, [activeProgram, customToolPointIds, envMode, toolOffset, toolScope]);
+
+  const applySavedTpResult = useCallback(
+    async (res: { fileId?: string; filename: string; folder?: string; size: number; program: TpProgram }) => {
+      const nextFileId = res.fileId ?? null;
+      await refreshFiles();
+      initializeProgramState(res.program, res.filename, "server", null, true);
+      setSourceFileId(nextFileId);
+      setActiveFolder(res.folder ?? "");
+      if (nextFileId) {
+        upsertOpenTab({
+          key: `fid:${nextFileId}`,
+          name: res.filename,
+          folder: res.folder,
+          format: "tp",
+          origin: "desktop",
+          fileId: nextFileId,
+        });
+      }
+      setStatusMessage({
+        text: t(envMode === "virtual" ? "msg.compiledRealTp" : "msg.savedFile", {
+          name: res.filename,
+          size: res.size,
+        }),
+        isError: false,
+      });
+    },
+    [envMode, initializeProgramState, refreshFiles, t, upsertOpenTab]
+  );
+
   const saveTp = useCallback(
-    async (targetName: string, overwrite: boolean) => {
-      if (!activeProgram) return;
+    async (targetName: string, overwrite: boolean): Promise<boolean> => {
+      const edits = buildTpEditsPayload();
+      if (!edits) return false;
       const cleanTarget = /\.tp$/i.test(targetName.trim()) ? targetName.trim() : `${targetName.trim()}.TP`;
       setBusy(true);
       setStatusMessage({
@@ -886,83 +1159,150 @@ export function useCamStore() {
       });
 
       try {
-        const positionsPayload: Record<string, unknown> = {};
-        const selectedIds = resolveScopePointIds(activeProgram, toolScope, customToolPointIds);
-        const applyErrorBack = envMode === "virtual" && hasNonZeroOffset(toolOffset);
-
-        for (const key of Object.keys(activeProgram.positions)) {
-          const pos = activeProgram.positions[key];
-          if (!pos || pos.kind !== "cartesian") continue;
-          if (applyErrorBack && selectedIds.has(pos.id)) {
-            positionsPayload[key] = {
-              ...transformPoseWithOffset(pos, toolOffset, toolOffset.frame, 1),
-              turns: pos.turns,
-            };
-          } else {
-            positionsPayload[key] = {
-              x: pos.x,
-              y: pos.y,
-              z: pos.z,
-              w: pos.w,
-              p: pos.p,
-              r: pos.r,
-              turns: pos.turns,
-            };
-          }
-        }
-
         const res = await saveTpOnServer({
-          sourceName: sourceMode === "server" && /\.tp$/i.test(sourceName) ? sourceName : undefined,
+          sourceFileId: sourceFileId ?? undefined,
+          sourceName: !sourceFileId && sourceMode === "server" && /\.tp$/i.test(sourceName) ? sourceName : undefined,
           sourceBase64: sourceBase64 || undefined,
+          targetFileId: overwrite && sourceFileId ? sourceFileId : undefined,
           targetName: cleanTarget,
           overwrite,
-          edits: {
-            programLines: activeProgram.lines,
-            positions: positionsPayload,
-          },
+          edits,
         });
+        await applySavedTpResult(res);
+        return true;
+      } catch (err) {
+        setStatusMessage({ text: (err as Error).message, isError: true });
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [applySavedTpResult, buildTpEditsPayload, envMode, sourceBase64, sourceFileId, sourceMode, sourceName, t]
+  );
 
-        await refreshFiles();
-        initializeProgramState(res.program, res.filename, "server", null, true);
-        setStatusMessage({
-          text: t(envMode === "virtual" ? "msg.compiledRealTp" : "msg.savedFile", {
-            name: res.filename,
-            size: res.size,
-          }),
-          isError: false,
+  const saveTpViaDialog = useCallback(async (): Promise<boolean> => {
+    const edits = buildTpEditsPayload();
+    if (!edits) return false;
+    const stem = (sourceName || activeProgram?.header.name || "program").replace(/\.[^.]+$/, "");
+    const suggestedName = `${stem}.TP`;
+    setBusy(true);
+    setStatusMessage({
+      text: envMode === "virtual" ? t("msg.compilingRealTp") : t("msg.saving"),
+      isError: false,
+    });
+    try {
+      const res = await saveTpWithDialog({
+        currentFileId: (sourceFileId ?? activeCcmFileId) ?? undefined,
+        sourceFileId: sourceFileId ?? undefined,
+        sourceName: !sourceFileId && sourceMode === "server" && /\.tp$/i.test(sourceName) ? sourceName : undefined,
+        sourceBase64: sourceBase64 || undefined,
+        suggestedName,
+        edits,
+      });
+      if (res.cancelled) {
+        setStatusMessage({ text: "", isError: false });
+        return false;
+      }
+      await applySavedTpResult(res);
+      return true;
+    } catch (err) {
+      setStatusMessage({ text: (err as Error).message, isError: true });
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }, [
+    activeCcmFileId,
+    activeProgram?.header.name,
+    applySavedTpResult,
+    buildTpEditsPayload,
+    envMode,
+    sourceBase64,
+    sourceFileId,
+    sourceMode,
+    sourceName,
+    t,
+  ]);
+
+  const downloadLs = useCallback(async () => {
+    if (!activeProgram) return;
+    const lsText = exportProgramToLs(activeProgram);
+    const suggestedName = `${activeProgram.header.name || "PROGRAM"}.LS`;
+
+    if (desktopMode) {
+      setBusy(true);
+      try {
+        const res = await exportLsWithDialog({
+          currentFileId: sourceFileId ?? activeCcmFileId ?? undefined,
+          suggestedName,
+          lsText,
         });
+        if (!res.cancelled && res.filename) {
+          setStatusMessage({ text: t("msg.exportedLs", { name: res.filename }), isError: false });
+        }
       } catch (err) {
         setStatusMessage({ text: (err as Error).message, isError: true });
       } finally {
         setBusy(false);
       }
-    },
-    [
-      activeProgram,
-      customToolPointIds,
-      envMode,
-      initializeProgramState,
-      refreshFiles,
-      sourceBase64,
-      sourceMode,
-      sourceName,
-      t,
-      toolOffset,
-      toolScope,
-    ]
-  );
+      return;
+    }
 
-  const downloadLs = useCallback(() => {
-    if (!activeProgram) return;
-    const lsText = exportProgramToLs(activeProgram);
     const blob = new Blob([lsText], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${activeProgram.header.name || "PROGRAM"}.LS`;
+    a.download = suggestedName;
     a.click();
     URL.revokeObjectURL(url);
-  }, [activeProgram]);
+  }, [activeCcmFileId, activeProgram, desktopMode, sourceFileId, t]);
+
+  const downloadTp = useCallback(
+    async (targetName?: string): Promise<boolean> => {
+      const edits = buildTpEditsPayload();
+      if (!edits || !activeProgram) return false;
+      const rawTarget = (targetName ?? `${(sourceName || activeProgram.header.name || "PROGRAM").replace(/\.[^.]+$/, "")}.TP`).trim();
+      const cleanTarget = /\.tp$/i.test(rawTarget) ? rawTarget : `${rawTarget}.TP`;
+
+      setBusy(true);
+      setStatusMessage({
+        text: envMode === "virtual" ? t("msg.compilingRealTp") : t("msg.saving"),
+        isError: false,
+      });
+      try {
+        const res = await exportTpOnServer({
+          sourceFileId: sourceFileId ?? undefined,
+          sourceName: !sourceFileId && sourceMode === "server" && /\.tp$/i.test(sourceName) ? sourceName : undefined,
+          sourceBase64: sourceBase64 || undefined,
+          targetName: cleanTarget,
+          edits,
+        });
+        const buf = base64ToArrayBuffer(res.base64);
+        const blob = new Blob([buf], { type: "application/octet-stream" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = res.filename;
+        a.click();
+        URL.revokeObjectURL(url);
+        setStatusMessage({ text: t("msg.exportedTp", { name: res.filename, size: res.size }), isError: false });
+        return true;
+      } catch (err) {
+        setStatusMessage({ text: (err as Error).message, isError: true });
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [activeProgram, buildTpEditsPayload, envMode, sourceBase64, sourceFileId, sourceMode, sourceName, t]
+  );
+
+  const exportTp = useCallback(async (): Promise<boolean> => {
+    if (desktopMode) {
+      return saveTpViaDialog();
+    }
+    return downloadTp();
+  }, [desktopMode, downloadTp, saveTpViaDialog]);
 
   const loadWorkpieceFile = useCallback(async (file: File) => {
     const ext = file.name.toLowerCase().endsWith(".obj") ? "obj" : "stl";
@@ -975,6 +1315,25 @@ export function useCamStore() {
     });
     setInspectorTab("workpiece");
   }, []);
+
+  const loadWorkpieceViaDialog = useCallback(async () => {
+    setBusy(true);
+    try {
+      const res = await openWorkpieceWithDialog(activeCcmFileId ?? sourceFileId);
+      if (res.cancelled || !res.base64 || !res.filename || !res.format) return;
+      setWorkpieceBuffer(base64ToArrayBuffer(res.base64));
+      setWorkpieceConfig({
+        filename: res.filename,
+        format: res.format,
+        ...DEFAULT_WORKPIECE_TRANSFORM,
+      });
+      setInspectorTab("workpiece");
+    } catch (err) {
+      setStatusMessage({ text: (err as Error).message, isError: true });
+    } finally {
+      setBusy(false);
+    }
+  }, [activeCcmFileId, sourceFileId]);
 
   const updateWorkpieceConfig = useCallback((patch: Partial<WorkpieceConfig>) => {
     setWorkpieceConfig((prev) => (prev ? { ...prev, ...patch } : prev));
@@ -1190,6 +1549,9 @@ export function useCamStore() {
           showGrid,
           showShadow,
           showVirtualObjects,
+          showPushAngle,
+          showTorchAngle,
+          showAngleChart,
           playbackRate,
           loopPlayback,
         },
@@ -1209,6 +1571,9 @@ export function useCamStore() {
       showShadow,
       showTorch,
       showVirtualObjects,
+      showPushAngle,
+      showTorchAngle,
+      showAngleChart,
       sourceBase64,
       sourceName,
       toolOffset,
@@ -1220,24 +1585,60 @@ export function useCamStore() {
   );
 
   const saveCcmProject = useCallback(
-    async (targetName: string, overwrite: boolean, embedWorkpiece: boolean) => {
+    async (
+      targetName: string,
+      overwrite: boolean,
+      embedWorkpiece: boolean,
+      useNativeDialog = false
+    ): Promise<boolean> => {
       const project = buildCcmProject(embedWorkpiece);
-      if (!project) return;
+      if (!project) return false;
       const cleanTarget = /\.ccm$/i.test(targetName.trim()) ? targetName.trim() : `${targetName.trim()}.ccm`;
       setBusy(true);
       setStatusMessage({ text: t("msg.savingCcm"), isError: false });
       try {
-        const res = await saveCcmOnServer({ targetName: cleanTarget, overwrite, project });
+        const res = useNativeDialog
+          ? await saveCcmWithDialog({
+              currentFileId: activeCcmFileId ?? sourceFileId ?? undefined,
+              sourceFileId: sourceFileId ?? undefined,
+              suggestedName: cleanTarget,
+              project,
+            })
+          : await saveCcmOnServer({
+              sourceFileId: sourceFileId ?? undefined,
+              targetFileId: overwrite && activeCcmFileId ? activeCcmFileId : undefined,
+              targetName: cleanTarget,
+              overwrite,
+              project,
+            });
+        if (res.cancelled) {
+          setStatusMessage({ text: "", isError: false });
+          return false;
+        }
         await refreshFiles();
         setActiveCcmName(res.filename);
+        setActiveCcmFileId(res.fileId ?? null);
+        setActiveFolder(res.folder ?? "");
+        if (res.fileId) {
+          upsertOpenTab({
+            key: `fid:${res.fileId}`,
+            name: res.filename,
+            folder: res.folder,
+            format: "ccm",
+            origin: "desktop",
+            fileId: res.fileId,
+          });
+        }
         setStatusMessage({ text: t("msg.savedCcm", { name: res.filename, size: res.size }), isError: false });
+        return true;
       } catch (err) {
         setStatusMessage({ text: (err as Error).message, isError: true });
+        return false;
       } finally {
         setBusy(false);
       }
     },
-    [buildCcmProject, refreshFiles, t]
+    [activeCcmFileId, buildCcmProject, refreshFiles, sourceFileId, t, upsertOpenTab]
   );
 
   const downloadCcmProject = useCallback(
@@ -1259,12 +1660,19 @@ export function useCamStore() {
   );
 
   return {
+    desktopMode,
     workspaceFiles,
+    recentFiles,
+    openTabs,
+    activeTabKey,
     sourceMode,
     sourceName,
+    sourceFileId,
     sourceBase64,
+    activeFolder,
     activeProgram,
     activeCcmName,
+    activeCcmFileId,
     envMode,
     trajectory,
     analysis,
@@ -1287,6 +1695,9 @@ export function useCamStore() {
     showLabels,
     showGrid,
     showVirtualObjects,
+    showPushAngle,
+    showTorchAngle,
+    showAngleChart,
     playing,
     loopPlayback,
     currentTime,
@@ -1308,6 +1719,9 @@ export function useCamStore() {
     setShowLabels,
     setShowGrid,
     setShowVirtualObjects,
+    setShowPushAngle,
+    setShowTorchAngle,
+    setShowAngleChart,
     setSelectedDatumId,
     setPlaying,
     setLoopPlayback,
@@ -1316,7 +1730,12 @@ export function useCamStore() {
     setSelectedPosId,
     refreshFiles,
     openWorkspaceFile,
+    openWithDesktopDialog,
+    openRecentFile,
+    clearRecentFiles,
     openLocalProgramFile,
+    switchToTab,
+    closeTab,
     syncActiveLine,
     seekTime,
     togglePlayback,
@@ -1343,10 +1762,14 @@ export function useCamStore() {
     deleteToolProfile,
     revertAllEdits,
     saveTp,
+    saveTpViaDialog,
+    exportTp,
+    downloadTp,
     saveCcmProject,
     downloadCcmProject,
     downloadLs,
     loadWorkpieceFile,
+    loadWorkpieceViaDialog,
     updateWorkpieceConfig,
     clearWorkpiece,
     requestCameraFocus,

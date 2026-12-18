@@ -1,6 +1,7 @@
 import React from "react";
 import { VIEWPORT_CONSTANTS } from "../config/constants";
 import { evaluateAtTime } from "../core/trajectory";
+import { measureTorchAnglesForDatum, resolvePoseReferenceDatum } from "../core/weldGeometry";
 import { useI18n } from "../i18n/I18nContext";
 import type { CamStore } from "../store/useCamStore";
 
@@ -12,10 +13,19 @@ function hexToCss(hex: number): string {
   return `#${hex.toString(16).padStart(6, "0")}`;
 }
 
+function formatSignedDeg(deg: number): string {
+  const fixed = deg.toFixed(1);
+  return deg > 0.05 ? `+${fixed}°` : `${fixed}°`;
+}
+
 export const ViewportHud: React.FC<ViewportHudProps> = ({ store }) => {
   const { t } = useI18n();
   const pose = evaluateAtTime(store.trajectory, store.currentTime);
-  const posLabel = pose ? `${pose.line.posType ?? "P"}[${pose.line.posIndex ?? "?"}]` : "-";
+  const posId = pose?.line.posIndex;
+  const posLabel = pose ? `${pose.line.posType ?? "P"}[${posId ?? "?"}]` : "-";
+
+  const refDatum = resolvePoseReferenceDatum(store.evaluatedDatums, store.selectedDatumId, posId);
+  const measuredAngles = pose ? measureTorchAnglesForDatum(pose, refDatum) : null;
   const shadowColorCss = hexToCss(
     store.envMode === "virtual" ? VIEWPORT_CONSTANTS.COLORS.SHADOW_REAL : VIEWPORT_CONSTANTS.COLORS.SHADOW_VIRTUAL
   );
@@ -63,6 +73,27 @@ export const ViewportHud: React.FC<ViewportHudProps> = ({ store }) => {
               <span>R</span>
               <strong>{pose ? pose.r.toFixed(2) : "-"}</strong>
             </div>
+          </div>
+        </div>
+
+        <div className="dro-angles">
+          <div className="dro-line">
+            <span className="dro-angle-label push">
+              <i className="angle-swatch push" />
+              {t("hud.pushAngle")}
+            </span>
+            <strong>
+              {measuredAngles && measuredAngles.pushAngleDeg !== null
+                ? formatSignedDeg(measuredAngles.pushAngleDeg)
+                : "-"}
+            </strong>
+          </div>
+          <div className="dro-line">
+            <span className="dro-angle-label torch">
+              <i className="angle-swatch torch" />
+              {t("hud.torchAngle")}
+            </span>
+            <strong>{measuredAngles ? `${measuredAngles.torchAngleDeg.toFixed(1)}°` : "-"}</strong>
           </div>
         </div>
       </div>

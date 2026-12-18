@@ -1,9 +1,10 @@
-import { DATUM_CONSTANTS, SIM_CONSTANTS } from "../config/constants";
+import { DATUM_CONSTANTS, SIM_CONSTANTS, WELD_VIEW_CONSTANTS } from "../config/constants";
 import type {
   EvaluatedWeldDatum,
   PointDatumDeviation,
   TpCartesianPosition,
   TpProgram,
+  TrajectoryData,
   Vec3,
   VirtualWeldDatum,
 } from "../types/fanuc";
@@ -19,6 +20,7 @@ import {
   vecSub,
   type BasisMatrix,
 } from "./kinematics";
+import { evaluateAtTime } from "./trajectory";
 
 const ZERO_VEC: Vec3 = { x: 0, y: 0, z: 0 };
 
@@ -418,23 +420,64 @@ export interface TorchOrientationParams {
   rollDeg: number;
 }
 
-export function computeTorchAnglesForDatum(
-  point: TpCartesianPosition,
-  evaluated: EvaluatedWeldDatum,
-  params: TorchOrientationParams
-): { w: number; p: number; r: number } {
+export interface MeasuredTorchAngles {
+  pushAngleDeg: number | null;
+  torchAngleDeg: number;
+  datumName: string | null;
+}
+
+export interface WeldAngleVectors extends MeasuredTorchAngles {
+  torchZ: Vec3;
+  planeNormal: Vec3;
+  planeProjDir: Vec3;
+  abDir: Vec3 | null;
+  acDir: Vec3 | null;
+  centerDistInPlane: number;
+}
+
+export interface AngleTimeSample {
+  timeSec: number;
+  pushAngleDeg: number | null;
+  torchAngleDeg: number;
+  weldOn: boolean;
+  lineNumber: number;
+}
+
+export function resolvePoseReferenceDatum(
+  evaluatedDatums: EvaluatedWeldDatum[],
+  selectedDatumId: string | null,
+  posIndex?: number
+): EvaluatedWeldDatum | null {
+  return (
+    (posIndex !== undefined
+      ? evaluatedDatums.find((d) => d.valid && d.datum.pointIds.includes(posIndex))
+      : undefined) ??
+    evaluatedDatums.find((d) => d.valid && d.datum.id === selectedDatumId) ??
+    evaluatedDatums.find((d) => d.valid) ??
+    null
+  );
+}
+
+function buildLocalWeldFrame(point: Vec3, evaluated: EvaluatedWeldDatum): BasisMatrix {
   const d = vecSub(point, evaluated.center);
   const dPlane = vecSub(d, vecScale(evaluated.normal, vecDot(d, evaluated.normal)));
   const rInit = vecLen(dPlane) > 1e-4 ? normalizeOrFallback(dPlane, evaluated.uAxis) : evaluated.uAxis;
   const tAxis = normalizeOrFallback(vecCross(evaluated.normal, rInit), evaluated.vAxis);
   const rAxis = normalizeOrFallback(vecCross(tAxis, evaluated.normal), evaluated.uAxis);
 
-  const baseBasis: BasisMatrix = {
+  return {
     xAxis: rAxis,
     yAxis: tAxis,
     zAxis: evaluated.normal,
   };
+}
 
+export function computeTorchAnglesForDatum(
+  point: TpCartesianPosition,
+  evaluated: EvaluatedWeldDatum,
+  params: TorchOrientationParams
+): { w: number; p: number; r: number } {
+  const baseBasis = buildLocalWeldFrame(point, evaluated);
   const rWork = computeToolBasis(0, params.workAngleDeg, 0);
   const rTravel = computeToolBasis(-params.travelAngleDeg, 0, 0);
   const rRoll = computeToolBasis(0, 0, params.rollDeg);
@@ -446,4 +489,115 @@ export function computeTorchAnglesForDatum(
     p: Number(euler.p.toFixed(3)),
     r: Number(euler.r.toFixed(3)),
   };
+}
+
+export function computeWeldAngleVectors(
+  pose: { pos: Vec3; w: number; p: number; r: number },
+  evaluated: EvaluatedWeldDatum | null
+): WeldAngleVectors {
+  const torchBasis = computeToolBasis(pose.w, pose.p, pose.r);
+  const torchZ = torchBasis.zAxis;
+  const hasDatum = Boolean(evaluated && evaluated.valid);
+  const planeNormal = hasDatum && evaluated ? evaluated.normal : { x: 0, y: 0, z: 1 };
+
+  const zDotN = Math.max(-1, Math.min(1, vecDot(torchZ, planeNormal)));
+  const zParallel = Math.sqrt(Math.max(0, 1 - zDotN * zDotN));
+  const torchAngleDeg = Math.atan2(zDotN, zParallel) * SIM_CONSTANTS.RAD_TO_DEG;
+
+  const localFrame = hasDatum && evaluated ? buildLocalWeldFrame(pose.pos, evaluated) : null;
+  const fallbackTangent = Math.abs(planeNormal.z) < 0.9 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 };
+  const fallbackProj = vecSub(fallbackTangent, vecScale(planeNormal, vecDot(fallbackTangent, planeNormal)));
+  const rawPlaneProj = vecSub(torchZ, vecScale(planeNormal, zDotN));
+  const planeProjDir =
+    vecLen(rawPlaneProj) > 1e-4
+      ? vecScale(rawPlaneProj, 1 / vecLen(rawPlaneProj))
+      : localFrame
+        ? localFrame.xAxis
+        : normalizeOrFallback(fallbackProj, { x: 1, y: 0, z: 0 });
+
+  let pushAngleDeg: number | null = null;
+  let abDir: Vec3 | null = null;
+  let acDir: Vec3 | null = null;
+  let centerDistInPlane = 0;
+
+  if (hasDatum && evaluated) {
+    // AC: from torch tip A to circle/plane center C projected onto weld plane.
+    const toCenter = vecSub(evaluated.center, pose.pos);
+    const acProj = vecSub(toCenter, vecScale(planeNormal, vecDot(toCenter, planeNormal)));
+    centerDistInPlane = vecLen(acProj);
+
+    if (centerDistInPlane > 1e-4) {
+      acDir = vecScale(acProj, 1 / centerDistInPlane);
+      // AB: forward aiming vector of the torch (-torchZ) projected onto weld plane.
+      const aimDir = vecScale(torchZ, -1);
+      const aimProj = vecSub(aimDir, vecScale(planeNormal, vecDot(aimDir, planeNormal)));
+      const aimLen = vecLen(aimProj);
+      abDir = aimLen > 1e-4 ? vecScale(aimProj, 1 / aimLen) : acDir;
+
+      const sinAngle = vecDot(planeNormal, vecCross(acDir, abDir));
+      const cosAngle = vecDot(acDir, abDir);
+      pushAngleDeg = Math.atan2(sinAngle, cosAngle) * SIM_CONSTANTS.RAD_TO_DEG;
+    }
+  }
+
+  return {
+    torchZ,
+    planeNormal,
+    planeProjDir,
+    abDir,
+    acDir,
+    centerDistInPlane,
+    pushAngleDeg,
+    torchAngleDeg,
+    datumName: hasDatum && evaluated ? evaluated.datum.name : null,
+  };
+}
+
+export function measureTorchAnglesForDatum(
+  pose: { pos: Vec3; w: number; p: number; r: number },
+  evaluated: EvaluatedWeldDatum | null
+): MeasuredTorchAngles {
+  const { pushAngleDeg, torchAngleDeg, datumName } = computeWeldAngleVectors(pose, evaluated);
+  return { pushAngleDeg, torchAngleDeg, datumName };
+}
+
+export function sampleTrajectoryAngles(
+  trajectory: TrajectoryData,
+  evaluatedDatums: EvaluatedWeldDatum[],
+  selectedDatumId: string | null
+): AngleTimeSample[] {
+  const total = trajectory.totalDuration;
+  if (total <= 0 || trajectory.segments.length === 0) return [];
+
+  const timeSet = new Set<number>([0, total]);
+  const uniformCount = WELD_VIEW_CONSTANTS.TIMELINE_SAMPLE_COUNT;
+  for (let i = 1; i < uniformCount; i++) {
+    timeSet.add((i / uniformCount) * total);
+  }
+  const eps = WELD_VIEW_CONSTANTS.TIMELINE_EPS_SEC;
+  for (const seg of trajectory.segments) {
+    if (seg.duration > eps * 4) {
+      timeSet.add(seg.startTime + eps);
+      timeSet.add(seg.endTime - eps);
+    } else {
+      timeSet.add(seg.startTime + seg.duration * 0.5);
+    }
+  }
+
+  const sortedTimes = Array.from(timeSet).sort((a, b) => a - b);
+  const samples: AngleTimeSample[] = [];
+  for (const t of sortedTimes) {
+    const pose = evaluateAtTime(trajectory, t);
+    if (!pose) continue;
+    const refDatum = resolvePoseReferenceDatum(evaluatedDatums, selectedDatumId, pose.line.posIndex);
+    const measured = measureTorchAnglesForDatum(pose, refDatum);
+    samples.push({
+      timeSec: t,
+      pushAngleDeg: measured.pushAngleDeg,
+      torchAngleDeg: measured.torchAngleDeg,
+      weldOn: pose.weldOn,
+      lineNumber: pose.line.lineNumber,
+    });
+  }
+  return samples;
 }

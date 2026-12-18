@@ -9,12 +9,15 @@ tool_profiles.json
 # Local runtime data directory
 data/
 
-# Python
+# Python & PyInstaller
 __pycache__/
 *.py[cod]
 *.pyo
 .venv/
 venv/
+/build/
+/dist/
+*.spec
 
 # Node / Frontend build
 frontend/node_modules/
@@ -22,9 +25,11 @@ frontend/dist/
 npm-debug.log*
 *.tsbuildinfo
 
-# Temporary atomic write files & logs
+# Temporary atomic write files, logs & local env overrides
 *.tmp
 *.log
+.env.local
+*.local
 
 # OS / Editors
 .DS_Store

@@ -9,6 +9,7 @@ Web-based CAM application for FANUC robot welding programs (`.TP`, `.LS`) and po
 - **CAD/CAM 3D Viewport:** Default Orthographic projection with frustum-matched Perspective toggle (`O`), CSS 3D ViewCube, 3D translate/rotate gizmo (`G` / `R`), crisp 1px trajectories, and live DRO readout.
 - **Real / Virtual Tool Compensation:** Strips tool error (`Tool` or `User` frame) in Virtual Mode for clean editing and re-applies the offset on `.TP` compile/save, with Shift Preview (`Öteleme`) comparison.
 - **Weld Plane, Center & Torch Orientation:** Extracts PCA weld planes and Kasa circle centers, shifts weld center to `(0, 0, 0)` via a generated `User Frame` profile, and computes `W, P, R` torch angles relative to center/normal.
+- **Standard Desktop Workflow:** Uses native OS Open / Save As dialogs, stores profiles and recent files under `%APPDATA%\CellCAM\`, writes rotating logs to `%LOCALAPPDATA%\CellCAM\logs\`, opens in a frameless Edge/Chrome `--app` desktop window, supports open document tabs (`Ctrl+W`) with unsaved-changes prompts, and provides drag-resizable side panels.
 - **Multi-Language UI:** Turkish (`tr`, default) and English (`en`).
 
 ## Tech Stack & Requirements
@@ -18,12 +19,13 @@ Web-based CAM application for FANUC robot welding programs (`.TP`, `.LS`) and po
 
 ## Quick Start
 
-### Windows (One-Click)
+### Windows (Standalone `.exe` or Batch)
 
-1. Place `.TP`, `.LS`, or `.ccm` files inside `data/` (created automatically on first launch).
-2. Run [start_cellcam.bat](start_cellcam.bat) to build `frontend/dist/` if needed, start the server on `0.0.0.0:8888`, and open `http://localhost:8888`.
+- **Standalone Executable (`CellCAM.exe`):** Download `CellCAM.exe` from GitHub Actions artifacts or GitHub Releases (`v*` tags), or build it locally by running [build_exe.bat](build_exe.bat) (`dist\CellCAM.exe`). Double-click `CellCAM.exe` to open CellCAM in a desktop app window and open/save `.TP`, `.LS`, or `.ccm` files anywhere on your PC.
+- **From Source (`start_cellcam.bat`):** Run [start_cellcam.bat](start_cellcam.bat) to build `frontend/dist/` if needed, start the server on `0.0.0.0:8888`, and launch the desktop window.
+- **Development Mode (`dev.bat` + `.env.dev`):** Run [dev.bat](dev.bat) to load [.env.dev](.env.dev), start `backend/server.py` (`--no-browser`) alongside the Vite hot-reload server, and open the live dev desktop window.
 
-### Manual Setup
+### Manual Build & Development
 
 ```powershell
 # Build frontend production bundle
@@ -32,8 +34,12 @@ npm install
 npm run build
 cd ..
 
-# Start backend server (defaults: 0.0.0.0:8888, data dir: ./data)
+# Option A: Start Python server directly (defaults: 0.0.0.0:8888, data dir: ./data)
 python -u backend/server.py
+
+# Option B: Build standalone Windows dist\CellCAM.exe locally
+pip install pyinstaller
+python -m PyInstaller --noconfirm --clean --onefile --name CellCAM --paths backend --add-data "frontend\dist;frontend/dist" backend/server.py
 ```
 
 For Vite hot-reload development (proxies `/api` to `127.0.0.1:8888`):

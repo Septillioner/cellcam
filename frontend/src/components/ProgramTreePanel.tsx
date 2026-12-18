@@ -157,30 +157,34 @@ export const ProgramTreePanel: React.FC<ProgramTreePanelProps> = ({ store }) => 
       </div>
 
       <div className="line-list">
-        {lines.map((line) => {
-          const isActive = line.lineNumber === store.activeLineNumber;
-          const isWeld = Boolean(store.trajectory.lineWeldState[line.lineNumber]) || line.weldAction === "end";
-          const isMotion = line.kind === "motion" && !line.commented;
-          const kindClass = isWeld ? "is-weld" : isMotion ? "is-air" : "is-misc";
-          const diagMsg = diagMap.get(line.lineNumber);
+        {!store.activeProgram ? (
+          <div className="empty-state">{t("panel.noProgram")}</div>
+        ) : (
+          lines.map((line) => {
+            const isActive = line.lineNumber === store.activeLineNumber;
+            const isWeld = Boolean(store.trajectory.lineWeldState[line.lineNumber]) || line.weldAction === "end";
+            const isMotion = line.kind === "motion" && !line.commented;
+            const kindClass = isWeld ? "is-weld" : isMotion ? "is-air" : "is-misc";
+            const diagMsg = diagMap.get(line.lineNumber);
 
-          return (
-            <div
-              key={line.lineNumber}
-              ref={isActive ? activeRowRef : null}
-              className={`line-row ${kindClass} ${isActive ? "active" : ""} ${line.commented ? "commented" : ""}`}
-              onClick={() => store.jumpToLine(line.lineNumber)}
-            >
-              <span className="line-num">{line.lineNumber}</span>
-              <span className="line-txt">{renderLineTokens(line)}</span>
-              {diagMsg && (
-                <span className="line-warn" title={diagMsg}>
-                  <AlertTriangle size={12} />
-                </span>
-              )}
-            </div>
-          );
-        })}
+            return (
+              <div
+                key={line.lineNumber}
+                ref={isActive ? activeRowRef : null}
+                className={`line-row ${kindClass} ${isActive ? "active" : ""} ${line.commented ? "commented" : ""}`}
+                onClick={() => store.jumpToLine(line.lineNumber)}
+              >
+                <span className="line-num">{line.lineNumber}</span>
+                <span className="line-txt">{renderLineTokens(line)}</span>
+                {diagMsg && (
+                  <span className="line-warn" title={diagMsg}>
+                    <AlertTriangle size={12} />
+                  </span>
+                )}
+              </div>
+            );
+          })
+        )}
       </div>
     </aside>
   );

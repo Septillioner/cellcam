@@ -1,0 +1,108 @@
+name: Build Windows Executable
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-exe:
+    name: Build CellCAM.exe (Windows x64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend assets
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller
+
+      - name: Package CellCAM.exe
+        shell: pwsh
+        run: |
+          pyinstaller `
+            --noconfirm `
+            --clean `
+            --onefile `
+            --name CellCAM `
+            --paths backend `
+            --add-data "frontend/dist;frontend/dist" `
+            backend/server.py
+
+      - name: Smoke-test CellCAM.exe
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path "dist/CellCAM.exe"
+          $smokeData = Join-Path $env:RUNNER_TEMP "cellcam-smoke-data"
+          if (Test-Path $smokeData) { Remove-Item -Recurse -Force $smokeData }
+
+          $proc = Start-Process -FilePath $exe -ArgumentList "--host", "127.0.0.1", "--port", "18888", "--dir", $smokeData, "--no-browser" -PassThru
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              Start-Sleep -Milliseconds 500
+              try {
+                $health = Invoke-RestMethod -Uri "http://127.0.0.1:18888/api/health" -TimeoutSec 2
+                if ($health.status -eq "ok") {
+                  $ready = $true
+                  break
+                }
+              } catch {
+              }
+            }
+            if (-not $ready) {
+              throw "CellCAM.exe failed health check."
+            }
+
+            $indexResp = Invoke-WebRequest -Uri "http://127.0.0.1:18888/" -UseBasicParsing -TimeoutSec 5
+            if ($indexResp.StatusCode -ne 200) {
+              throw "Unexpected HTTP status for '/': $($indexResp.StatusCode)"
+            }
+            if (-not (Test-Path $smokeData)) {
+              throw "Expected data directory was not created at $smokeData"
+            }
+          } finally {
+            if ($proc -and -not $proc.HasExited) {
+              Stop-Process -Id $proc.Id -Force
+            }
+          }
+
+      - name: Upload CellCAM.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CellCAM-win64-exe
+          path: dist/CellCAM.exe
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/CellCAM.exe
+          generate_release_notes: true

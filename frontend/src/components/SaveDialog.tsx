@@ -8,8 +8,10 @@ export type SaveDialogMode = "overwrite" | "saveAs" | "saveCcm" | null;
 
 interface SaveDialogProps {
   mode: SaveDialogMode;
+  desktopMode: boolean;
   sourceName: string;
   activeCcmName: string | null;
+  activeCcmFileId: string | null;
   envMode: EnvMode;
   toolOffset: ToolOffset;
   virtualCount: number;
@@ -18,7 +20,9 @@ interface SaveDialogProps {
   busy: boolean;
   onClose: () => void;
   onConfirm: (targetName: string, overwrite: boolean) => void;
-  onConfirmCcm: (targetName: string, overwrite: boolean, embedWorkpiece: boolean) => void;
+  onBrowseSaveTp: () => void;
+  onDownloadTp: (targetName: string) => void;
+  onConfirmCcm: (targetName: string, overwrite: boolean, embedWorkpiece: boolean, useDialog?: boolean) => void;
   onDownloadCcm: (targetName: string, embedWorkpiece: boolean) => void;
 }
 
@@ -31,8 +35,10 @@ function suggestSaveName(sourceName: string, ext: string, suffix = "_edited"): s
 
 export const SaveDialog: React.FC<SaveDialogProps> = ({
   mode,
+  desktopMode,
   sourceName,
   activeCcmName,
+  activeCcmFileId,
   envMode,
   toolOffset,
   virtualCount,
@@ -41,6 +47,8 @@ export const SaveDialog: React.FC<SaveDialogProps> = ({
   busy,
   onClose,
   onConfirm,
+  onBrowseSaveTp,
+  onDownloadTp,
   onConfirmCcm,
   onDownloadCcm,
 }) => {
@@ -66,7 +74,7 @@ export const SaveDialog: React.FC<SaveDialogProps> = ({
   }, [activeCcmName, mode, sourceName]);
 
   useEffect(() => {
-    if (mode === "saveAs" || mode === "saveCcm") {
+    if (!desktopMode && (mode === "saveAs" || mode === "saveCcm")) {
       const id = window.setTimeout(() => {
         inputRef.current?.focus();
         inputRef.current?.select();
@@ -74,7 +82,7 @@ export const SaveDialog: React.FC<SaveDialogProps> = ({
       return () => window.clearTimeout(id);
     }
     return undefined;
-  }, [mode]);
+  }, [desktopMode, mode]);
 
   useEffect(() => {
     if (!mode) return;
@@ -100,18 +108,32 @@ export const SaveDialog: React.FC<SaveDialogProps> = ({
     confirmLabel = isVirtual ? t("save.btnRealWrite") : t("save.btnSave");
   } else if (mode === "saveAs") {
     title = isVirtual ? t("save.titleRealCompile") : t("save.titleSaveAs");
-    confirmLabel = isVirtual ? t("save.btnRealCompile") : t("save.btnSave");
+    confirmLabel = desktopMode
+      ? t("save.btnCcmBrowse")
+      : isVirtual
+        ? t("save.btnRealCompile")
+        : t("save.btnSave");
   } else if (mode === "saveCcm") {
     title = t("save.titleCcm");
-    confirmLabel = t("save.btnCcmSave");
+    confirmLabel = desktopMode
+      ? activeCcmFileId
+        ? t("save.btnCcmSave")
+        : t("save.btnCcmBrowse")
+      : t("save.btnCcmSave");
   }
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
+    if (desktopMode && mode === "saveAs") {
+      onBrowseSaveTp();
+      return;
+    }
     const trimmed = targetName.trim();
-    if (!trimmed || busy) return;
+    if (!trimmed) return;
     if (mode === "saveCcm") {
-      onConfirmCcm(trimmed, allowOverwrite, embedWorkpiece);
+      const useDialog = desktopMode && !activeCcmFileId;
+      onConfirmCcm(trimmed, allowOverwrite, embedWorkpiece, useDialog);
     } else {
       onConfirm(trimmed, mode === "overwrite" ? true : allowOverwrite);
     }
@@ -170,12 +192,14 @@ export const SaveDialog: React.FC<SaveDialogProps> = ({
                 </div>
               )}
 
-              {mode === "overwrite" ? (
-                <div className="prop-row">
-                  <span className="prop-label">{t("save.targetFile")}</span>
-                  <span className="modal-val mono">{sourceName}</span>
-                </div>
-              ) : (
+              {mode === "overwrite" || (desktopMode && mode === "saveAs") ? (
+                mode === "overwrite" ? (
+                  <div className="prop-row">
+                    <span className="prop-label">{t("save.targetFile")}</span>
+                    <span className="modal-val mono">{sourceName}</span>
+                  </div>
+                ) : null
+              ) : !desktopMode ? (
                 <div className="prop-row">
                   <span className="prop-label">{mode === "saveCcm" ? t("save.targetCcm") : t("save.targetFile")}</span>
                   <div className="prop-input-wrap">
@@ -188,20 +212,22 @@ export const SaveDialog: React.FC<SaveDialogProps> = ({
                     />
                   </div>
                 </div>
-              )}
+              ) : null}
             </div>
 
             {mode !== "overwrite" && (
               <div className="prop-checks modal-checks-col">
-                <label className="check-row">
-                  <input
-                    type="checkbox"
-                    checked={allowOverwrite}
-                    disabled={busy}
-                    onChange={(e) => setAllowOverwrite(e.target.checked)}
-                  />
-                  <span>{t("save.allowOverwrite")}</span>
-                </label>
+                {!desktopMode && (
+                  <label className="check-row">
+                    <input
+                      type="checkbox"
+                      checked={allowOverwrite}
+                      disabled={busy}
+                      onChange={(e) => setAllowOverwrite(e.target.checked)}
+                    />
+                    <span>{t("save.allowOverwrite")}</span>
+                  </label>
+                )}
 
                 {mode === "saveCcm" && hasWorkpiece && (
                   <label className="check-row">
@@ -223,7 +249,17 @@ export const SaveDialog: React.FC<SaveDialogProps> = ({
           <button type="button" className="prop-btn" disabled={busy} onClick={onClose}>
             {t("save.btnCancel")}
           </button>
-          {mode === "saveCcm" && (
+          {mode === "saveAs" && !desktopMode && (
+            <button
+              type="button"
+              className="prop-btn"
+              disabled={busy || !targetName.trim()}
+              onClick={() => onDownloadTp(targetName.trim())}
+            >
+              {t("save.btnTpDownload")}
+            </button>
+          )}
+          {mode === "saveCcm" && !desktopMode && (
             <button
               type="button"
               className="prop-btn"
@@ -233,7 +269,21 @@ export const SaveDialog: React.FC<SaveDialogProps> = ({
               {t("save.btnCcmDownload")}
             </button>
           )}
-          <button type="submit" className="prop-btn primary" disabled={busy || !targetName.trim()}>
+          {mode === "saveCcm" && desktopMode && activeCcmFileId && (
+            <button
+              type="button"
+              className="prop-btn"
+              disabled={busy}
+              onClick={() => onConfirmCcm(targetName.trim() || "project.ccm", false, embedWorkpiece, true)}
+            >
+              {t("save.btnCcmBrowse")}
+            </button>
+          )}
+          <button
+            type="submit"
+            className="prop-btn primary"
+            disabled={busy || (!desktopMode && mode !== "overwrite" && !targetName.trim())}
+          >
             {confirmLabel}
           </button>
         </div>

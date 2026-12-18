@@ -25,12 +25,7 @@ if not exist "%FRONTEND_DIR%\dist\index.html" (
   popd
 )
 
-echo %* | findstr /i "\-\-port" >nul
-if errorlevel 1 (
-  start /b cmd /c "timeout /t 2 /nobreak >nul & start "" http://localhost:8888"
-)
-
-python -u "%SERVER_PY%" %*
+python -u "%SERVER_PY%" --open-browser %*
 if errorlevel 1 (
   echo CellCAM stopped with error code %errorlevel%.
   pause

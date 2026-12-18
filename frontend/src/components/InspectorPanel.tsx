@@ -869,7 +869,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ store }) => {
             </div>
 
             <div className="prop-actions">
-              <button type="button" className="prop-btn" onClick={() => wpFileRef.current?.click()}>
+              <button
+                type="button"
+                className="prop-btn"
+                onClick={() => {
+                  if (store.desktopMode) void store.loadWorkpieceViaDialog();
+                  else wpFileRef.current?.click();
+                }}
+              >
                 <Upload size={13} />
                 <span>{t("wp.loadModel")}</span>
               </button>
