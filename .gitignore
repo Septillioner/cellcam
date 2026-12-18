@@ -1,0 +1,33 @@
+# FANUC robot programs & CellCAM workspace data (never commit)
+*.[tT][pP]
+*.[lL][sS]
+*.[cC][cC][mM]
+*.[sS][tT][lL]
+*.[oO][bB][jJ]
+tool_profiles.json
+
+# Local runtime data directory
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+
+# Node / Frontend build
+frontend/node_modules/
+frontend/dist/
+npm-debug.log*
+*.tsbuildinfo
+
+# Temporary atomic write files & logs
+*.tmp
+*.log
+
+# OS / Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,122 @@
+import type { CameraPresetKey, ToolOffset, Vec3, WorkpieceConfig } from "../types/fanuc";
+
+export const SIM_CONSTANTS = {
+  DEG_TO_RAD: Math.PI / 180,
+  RAD_TO_DEG: 180 / Math.PI,
+  DEFAULT_JOINT_MM_PER_SEC: 450,
+  DEFAULT_LINEAR_MM_PER_SEC: 250,
+  DEFAULT_WELD_MM_PER_SEC: 12,
+  MIN_SEGMENT_DURATION_SEC: 0.2,
+  ARC_SAMPLES_PER_SEG: 28,
+  MIN_BOUND_SPAN_MM: 40,
+  MAX_UNDO_HISTORY: 50,
+  ORIENTATION_JUMP_WARN_DEG: 45,
+  PLAYBACK_SPEEDS: [0.1, 0.25, 0.5, 1, 2, 4] as const,
+  MAX_FRAME_DT_SEC: 0.05,
+  PLAYBACK_UI_SYNC_MS: 40,
+} as const;
+
+export const VIEWPORT_CONSTANTS = {
+  CAMERA_FOV_DEG: 38,
+  CAMERA_NEAR: 0.5,
+  CAMERA_FAR: 60000,
+  ORTHO_CLIP_RANGE: 50000,
+  ORTHO_FIT_PADDING: 0.72,
+  ORTHO_CAMERA_DIST_FACTOR: 3.5,
+  ORTHO_MIN_CAMERA_DIST: 1500,
+  WAYPOINT_PX_IDLE: 3.2,
+  WAYPOINT_PX_ACTIVE: 4.0,
+  WAYPOINT_PX_SELECTED: 4.8,
+  SHADOW_DOT_PX: 2.4,
+  LABEL_PX_WIDTH: 42,
+  LABEL_PX_HEIGHT: 14,
+  LABEL_PX_OFFSET_Y: 12,
+  GRID_EXTENT_MM: 2000,
+  GRID_MINOR_STEP_MM: 100,
+  GRID_MAJOR_STEP_MM: 500,
+  AXIS_HELPER_MM: 120,
+  COLORS: {
+    BG_TOP: "#1c222b",
+    BG_BOTTOM: "#28313e",
+    GRID_MINOR: 0x313a47,
+    GRID_MAJOR: 0x435063,
+    AXIS_X: 0xc84b4b,
+    AXIS_Y: 0x4ba864,
+    AXIS_Z: 0x4a8be0,
+    AIR_PATH: 0x4da3ff,
+    WELD_IDLE: 0xc97b24,
+    WELD_ACTIVE: 0xffbf3b,
+    SHADOW_VIRTUAL: 0x2ec27e,
+    SHADOW_REAL: 0xf59e0b,
+    WAYPOINT_IDLE: 0x9aa5b4,
+    WAYPOINT_WELD: 0xf08c24,
+    WAYPOINT_ACTIVE: 0xffffff,
+    WAYPOINT_SELECTED: 0x38bdf8,
+    WORKPIECE_DEFAULT: 0x7c8a9b,
+  },
+} as const;
+
+export const CAMERA_PRESET_DIRS: Record<CameraPresetKey, Vec3> = {
+  iso: { x: 0.72, y: -0.78, z: 0.58 },
+  top: { x: 0, y: -0.0005, z: 1 },
+  bottom: { x: 0, y: 0.0005, z: -1 },
+  front: { x: 0, y: -1, z: 0 },
+  back: { x: 0, y: 1, z: 0 },
+  left: { x: -1, y: 0, z: 0 },
+  right: { x: 1, y: 0, z: 0 },
+};
+
+export const TORCH_CONSTANTS = {
+  TOTAL_LENGTH_MM: 145,
+  WIRE_STICKOUT_MM: 10,
+  CONTACT_TIP_LEN_MM: 10,
+  NOZZLE_LEN_MM: 32,
+  COLLAR_LEN_MM: 9,
+  NECK_RADIUS_MM: 42,
+  NECK_ANGLE_RAD: 0.62,
+  HANDLE_LEN_MM: 48,
+  WIRE_RADIUS_MM: 0.6,
+  CONTACT_TIP_R0_MM: 2.2,
+  CONTACT_TIP_R1_MM: 2.8,
+  NOZZLE_R0_MM: 5.2,
+  NOZZLE_R1_MM: 7.2,
+  COLLAR_R_MM: 8.2,
+  NECK_R_MM: 5.0,
+  HANDLE_R0_MM: 9.8,
+  HANDLE_R1_MM: 8.6,
+  RADIAL_SEGMENTS: 24,
+} as const;
+
+export const DEFAULT_TOOL_OFFSET: ToolOffset = {
+  frame: "tool",
+  dx: 0,
+  dy: 0,
+  dz: 0,
+  dw: 0,
+  dp: 0,
+  dr: 0,
+};
+
+export const DEFAULT_WORKPIECE_TRANSFORM: Omit<WorkpieceConfig, "filename" | "format"> = {
+  x: 0,
+  y: 0,
+  z: 0,
+  rx: 0,
+  ry: 0,
+  rz: 0,
+  scale: 1,
+  opacity: 0.72,
+  wireframe: false,
+  visible: true,
+};
+
+export const DATUM_CONSTANTS = {
+  DEFAULT_COLORS: ["#38bdf8", "#a78bfa", "#2ec27e", "#f472b6"] as const,
+  DEFAULT_PLANE_SCALE: 1.8,
+  MIN_PLANE_SIZE_MM: 28,
+  CIRCLE_SEGMENTS: 64,
+  CENTER_CROSS_PX: 9,
+  CENTER_DOT_PX: 3.4,
+  AUTO_CIRCLE_MAX_RADIUS_MM: 5000,
+  AUTO_CIRCLE_MAX_REL_ERR: 0.35,
+} as const;
