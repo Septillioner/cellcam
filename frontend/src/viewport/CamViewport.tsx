@@ -20,6 +20,7 @@ import type {
 } from "../types/fanuc";
 import { buildDatumScene, type BuiltDatumScene } from "./datumBuilder";
 import { buildPathScene, type BuiltPathScene, type ShadowDataInput } from "./pathBuilder";
+import { buildAxisTriad } from "./axisTriadBuilder";
 import { buildMillCutter, type MillCutterRig } from "./millCutterBuilder";
 import { buildWeldingTorch, type TorchRig } from "./torchBuilder";
 import { ViewCube } from "./ViewCube";
@@ -319,6 +320,8 @@ export const CamViewport: React.FC<CamViewportProps> = ({
     const worldAxes = new THREE.AxesHelper(VIEWPORT_CONSTANTS.AXIS_HELPER_MM);
     scene.add(worldAxes);
 
+    const axisTriad = buildAxisTriad();
+
     const orbit = new OrbitControls(initialCam, renderer.domElement);
     orbit.enableDamping = true;
     orbit.dampingFactor = 0.09;
@@ -519,6 +522,21 @@ export const CamViewport: React.FC<CamViewportProps> = ({
       }
 
       renderer.render(scene, activeCam);
+
+      const viewW = Math.max(1, container.clientWidth);
+      const viewHpx = Math.max(1, container.clientHeight);
+      const triadSize = VIEWPORT_CONSTANTS.AXIS_TRIAD_PX;
+      const triadMargin = VIEWPORT_CONSTANTS.AXIS_TRIAD_MARGIN_PX;
+      axisTriad.syncFromCamera(activeCam);
+      renderer.autoClear = false;
+      renderer.clearDepth();
+      renderer.setScissorTest(true);
+      renderer.setViewport(viewW - triadSize - triadMargin, triadMargin, triadSize, triadSize);
+      renderer.setScissor(viewW - triadSize - triadMargin, triadMargin, triadSize, triadSize);
+      renderer.render(axisTriad.scene, axisTriad.camera);
+      renderer.setScissorTest(false);
+      renderer.setViewport(0, 0, viewW, viewHpx);
+      renderer.autoClear = true;
     };
 
     rafId = requestAnimationFrame(animate);
@@ -534,6 +552,7 @@ export const CamViewport: React.FC<CamViewportProps> = ({
       cutter.dispose();
       angleOverlay.dispose();
       cadGrid.dispose();
+      axisTriad.dispose();
       bgTex.dispose();
       pathSceneRef.current?.dispose();
       datumSceneRef.current?.dispose();
