@@ -6,9 +6,9 @@ Global shortcuts are handled in `frontend/src/App.tsx` (inactive while text inpu
 
 | Shortcut | Action |
 |---|---|
-| `Ctrl+O` / `Cmd+O` | Open `.TP`, `.LS`, or `.ccm` via native OS dialog (or local picker) |
+| `Ctrl+O` / `Cmd+O` | Load `.TP` or `.LS` into the open project via native OS dialog (or local picker) |
 | `Ctrl+W` / `Cmd+W` | Close active document tab |
-| `Ctrl+S` / `Cmd+S` | Save active document to disk (or confirm Virtual -> Real compile) |
+| `Ctrl+S` / `Cmd+S` | Save the active program to disk |
 | `Ctrl+Shift+S` / `Cmd+Shift+S` | Save `.TP` As via native OS Save As dialog |
 | `Ctrl+Shift+C` / `Cmd+Shift+C` | Save `.ccm` project |
 | `Ctrl+Z` / `Cmd+Z` | Undo last edit |
@@ -31,4 +31,4 @@ Global shortcuts are handled in `frontend/src/App.tsx` (inactive while text inpu
   - Click the 4 surrounding cardinal arrows (`up`, `down`, `left`, `right`) to rotate 90 degrees toward adjacent faces.
   - Drag directly on the ViewCube (`> 4 px` threshold) to orbit smoothly.
 - **Plane Normal Alignment:** In the Datum (`Düzlem`) inspector tab, **Look Perpendicular (`Düzleme Dik Bak`)** aligns the camera along the fitted weld plane normal.
-- **Shift Preview (`Öteleme`):** Toggles rendering of the real vs. virtual shifted path overlay when inspecting tool offset compensation.
+- **Shift Preview (`Öteleme`):** Toggles the shifted path overlay when inspecting tool offset compensation.

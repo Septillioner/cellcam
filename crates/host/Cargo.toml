@@ -1,0 +1,24 @@
+[package]
+name = "cellcam-host"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "cellcam"
+path = "src/main.rs"
+
+[dependencies]
+cellcam-engine = { workspace = true }
+cellcam-plugin = { workspace = true }
+cellcam-fanuc = { workspace = true }
+cellcam-welding = { workspace = true }
+cellcam-cnc = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tiny_http = "0.12"
+rfd = "0.15"
+uuid = { version = "1", features = ["v4"] }
+base64 = "0.22"
+sha2 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

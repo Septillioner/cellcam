@@ -1,0 +1,18 @@
+{
+  "id": "welding",
+  "name": "Welding",
+  "version": "1.0.0",
+  "description": "Arc welding process module: torch, datums, virtual compensation, weld events.",
+  "entries": [
+    { "name": "datum-evaluate", "kind": "command", "effect": "read" },
+    { "name": "compensate", "kind": "command", "effect": "edit" }
+  ],
+  "uiSlots": [
+    { "kind": "inspector", "name": "datum" },
+    { "kind": "inspector", "name": "tool" },
+    { "kind": "inspector", "name": "analysis" },
+    { "kind": "overlay", "name": "torch" },
+    { "kind": "overlay", "name": "datum" },
+    { "kind": "overlay", "name": "weld-angles" }
+  ]
+}

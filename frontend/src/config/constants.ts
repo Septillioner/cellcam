@@ -46,6 +46,12 @@ export const VIEWPORT_CONSTANTS = {
     AIR_PATH: 0x4da3ff,
     WELD_IDLE: 0xc97b24,
     WELD_ACTIVE: 0xffbf3b,
+    FEED_PATH: 0x2fbf71,
+    FEED_ACTIVE: 0x7dffb2,
+    ARC_PATH: 0xf0a202,
+    ARC_ACTIVE: 0xffd166,
+    WAYPOINT_FEED: 0x2fbf71,
+    WAYPOINT_ARC: 0xf0a202,
     SHADOW_VIRTUAL: 0x2ec27e,
     SHADOW_REAL: 0xf59e0b,
     WAYPOINT_IDLE: 0x9aa5b4,
@@ -65,6 +71,20 @@ export const CAMERA_PRESET_DIRS: Record<CameraPresetKey, Vec3> = {
   left: { x: -1, y: 0, z: 0 },
   right: { x: 1, y: 0, z: 0 },
 };
+
+export const MILL_CUTTER_CONSTANTS = {
+  TOTAL_LENGTH_MM: 72,
+  CUTTER_LEN_MM: 22,
+  CUTTER_RADIUS_MM: 3.0,
+  SHANK_LEN_MM: 30,
+  SHANK_RADIUS_MM: 4.0,
+  HOLDER_LEN_MM: 20,
+  HOLDER_RADIUS_MM: 8.0,
+  RADIAL_SEGMENTS: 24,
+  SCALE_MIN_MM: 28,
+  SCALE_MAX_MM: 96,
+  SCALE_SPAN_FACTOR: 0.18,
+} as const;
 
 export const TORCH_CONSTANTS = {
   TOTAL_LENGTH_MM: 145,

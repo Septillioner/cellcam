@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { VIEWPORT_CONSTANTS } from "../config/constants";
-import type { TpCartesianPosition, TrajectoryData, Vec3 } from "../types/fanuc";
+import type { PathMotionKind, TpCartesianPosition, TrajectoryData, Vec3 } from "../types/fanuc";
 
 export interface BuiltPathScene {
   group: THREE.Group;
@@ -78,11 +78,34 @@ function writeAllSamples(posAttr: THREE.BufferAttribute, samples: Vec3[]): void 
   posAttr.needsUpdate = true;
 }
 
+function segmentKind(seg: TrajectoryData["segments"][number]): PathMotionKind | "weld" | "air" {
+  if (seg.motionType) return seg.motionType;
+  return seg.weldOn ? "weld" : "air";
+}
+
+function waypointKind(
+  trajectory: TrajectoryData,
+  lineNumber: number,
+  weldOn: boolean
+): PathMotionKind | "weld" | "air" {
+  const seg = trajectory.segments.find((item) => item.line.lineNumber === lineNumber);
+  if (seg?.motionType) return seg.motionType;
+  return weldOn ? "weld" : "air";
+}
+
+function waypointColor(kind: PathMotionKind | "weld" | "air"): number {
+  if (kind === "feed") return VIEWPORT_CONSTANTS.COLORS.WAYPOINT_FEED;
+  if (kind === "arc") return VIEWPORT_CONSTANTS.COLORS.WAYPOINT_ARC;
+  if (kind === "weld") return VIEWPORT_CONSTANTS.COLORS.WAYPOINT_WELD;
+  return VIEWPORT_CONSTANTS.COLORS.WAYPOINT_IDLE;
+}
+
 export function buildPathScene(
   trajectory: TrajectoryData,
   spanMm: number,
   shadowData: ShadowDataInput | null,
-  originalPositions: Record<string, { kind: string; x?: number; y?: number; z?: number }>
+  originalPositions: Record<string, { kind: string; x?: number; y?: number; z?: number }>,
+  labelStyle: "fanuc" | "cnc" = "fanuc"
 ): BuiltPathScene {
   const group = new THREE.Group();
   const geometries: THREE.BufferGeometry[] = [];
@@ -120,6 +143,26 @@ export function buildPathScene(
       color: VIEWPORT_CONSTANTS.COLORS.WELD_ACTIVE,
     })
   );
+  const feedMat = trackMat(
+    new THREE.LineBasicMaterial({
+      color: VIEWPORT_CONSTANTS.COLORS.FEED_PATH,
+    })
+  );
+  const feedActiveMat = trackMat(
+    new THREE.LineBasicMaterial({
+      color: VIEWPORT_CONSTANTS.COLORS.FEED_ACTIVE,
+    })
+  );
+  const arcMat = trackMat(
+    new THREE.LineBasicMaterial({
+      color: VIEWPORT_CONSTANTS.COLORS.ARC_PATH,
+    })
+  );
+  const arcActiveMat = trackMat(
+    new THREE.LineBasicMaterial({
+      color: VIEWPORT_CONSTANTS.COLORS.ARC_ACTIVE,
+    })
+  );
 
   const activeWeldLines: ActiveWeldLineEntry[] = [];
 
@@ -127,7 +170,8 @@ export function buildPathScene(
     const pts = seg.samples.map((p) => new THREE.Vector3(p.x, p.y, p.z));
     if (pts.length < 2) return;
 
-    if (!seg.weldOn) {
+    const kind = segmentKind(seg);
+    if (kind === "air" || kind === "rapid") {
       const geo = trackGeo(new THREE.BufferGeometry().setFromPoints(pts));
       const line = new THREE.Line(geo, airMat);
       line.computeLineDistances();
@@ -135,8 +179,10 @@ export function buildPathScene(
       return;
     }
 
+    const idleMat = kind === "feed" ? feedMat : kind === "arc" ? arcMat : weldIdleMat;
+    const activeMat = kind === "feed" ? feedActiveMat : kind === "arc" ? arcActiveMat : weldActiveMat;
     const idleGeo = trackGeo(new THREE.BufferGeometry().setFromPoints(pts));
-    const idleLine = new THREE.Line(idleGeo, weldIdleMat);
+    const idleLine = new THREE.Line(idleGeo, idleMat);
     idleLine.renderOrder = 1;
     group.add(idleLine);
 
@@ -145,7 +191,7 @@ export function buildPathScene(
     const posAttr = new THREE.BufferAttribute(buf, 3);
     activeGeo.setAttribute("position", posAttr);
     activeGeo.setDrawRange(0, 0);
-    const activeLine = new THREE.Line(activeGeo, weldActiveMat);
+    const activeLine = new THREE.Line(activeGeo, activeMat);
     activeLine.renderOrder = 3;
     activeLine.frustumCulled = false;
     group.add(activeLine);
@@ -167,9 +213,11 @@ export function buildPathScene(
     if (seenWp.has(wp.pos.id)) continue;
     seenWp.add(wp.pos.id);
 
+    const kind = waypointKind(trajectory, wp.line.lineNumber, wp.segWeldOn);
+    const idleColor = waypointColor(kind);
     const wpMat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: wp.segWeldOn ? VIEWPORT_CONSTANTS.COLORS.WAYPOINT_WELD : VIEWPORT_CONSTANTS.COLORS.WAYPOINT_IDLE,
+        color: idleColor,
         roughness: 0.35,
         metalness: 0.2,
       })
@@ -177,11 +225,11 @@ export function buildPathScene(
     const mesh = new THREE.Mesh(unitSphereGeo, wpMat);
     mesh.position.set(wp.pos.x, wp.pos.y, wp.pos.z);
     mesh.scale.setScalar(initialWorldScale);
-    mesh.userData = { posId: wp.pos.id, isWeld: wp.segWeldOn };
+    mesh.userData = { posId: wp.pos.id, idleColor };
     group.add(mesh);
     waypointMeshes.push(mesh);
 
-    const label = createLabelSprite(`P[${wp.pos.id}]`);
+    const label = createLabelSprite(labelStyle === "cnc" ? String(wp.line.lineNumber) : `P[${wp.pos.id}]`);
     textures.push(label.texture);
     materials.push(label.material);
     label.sprite.scale.set(initialWorldScale * 10, initialWorldScale * (10 / 3), 1);
@@ -264,9 +312,7 @@ export function buildPathScene(
           mat.emissiveIntensity = 0.4;
           mesh.scale.setScalar(pxScale * VIEWPORT_CONSTANTS.WAYPOINT_PX_ACTIVE);
         } else {
-          mat.color.setHex(
-            mesh.userData.isWeld ? VIEWPORT_CONSTANTS.COLORS.WAYPOINT_WELD : VIEWPORT_CONSTANTS.COLORS.WAYPOINT_IDLE
-          );
+          mat.color.setHex(mesh.userData.idleColor as number);
           mat.emissive.setHex(0x000000);
           mat.emissiveIntensity = 0;
           mesh.scale.setScalar(pxScale * VIEWPORT_CONSTANTS.WAYPOINT_PX_IDLE);

@@ -4,82 +4,62 @@
 
 ```text
 cellcam/
-├── .gitignore                 # Excludes .tp/.ls/.ccm/.stl/.obj, tool_profiles.json, /dist, data/
-├── .env.dev                   # Local dev host/port/log defaults for dev.bat
-├── PMAP.md                    # Agent project memory map
-├── README.md                  # Quick start and documentation index
-├── start_cellcam.bat          # Windows desktop launcher (auto-builds dist/ and opens --app window)
-├── dev.bat                    # Windows dev launcher (backend + Vite HMR using .env.dev)
-├── build_exe.bat              # Local Windows script to build dist/CellCAM.exe
-├── data/                      # Optional local sample/workspace folder (git-ignored)
-├── docs/                      # Detailed documentation
-├── backend/
-│   ├── app_paths.py           # Standard OS directories (%APPDATA%, %LOCALAPPDATA%, Documents)
-│   ├── desktop_dialogs.py     # Native OS Open / Save As dialogs via stdlib tkinter
-│   ├── recent_files.py        # Persistent MRU recent files & last directory store
-│   ├── server.py              # ThreadingHTTPServer, --app window launcher, and /api/* routes
-│   ├── tp_codec.py            # FANUC .TP LZSS codec and section parser/encoder
-│   ├── ccm_project.py         # .ccm (cellcam-project v1) schema validator and atomic store
-│   └── tool_profiles.py       # Persistent AppData tool_profiles.json store
-└── frontend/
-    ├── package.json
-    ├── vite.config.ts         # Dev proxy (/api -> http://127.0.0.1:8888)
-    └── src/
-        ├── App.tsx            # Root layout, modals, and global keyboard bindings
-        ├── main.tsx           # React entry wrapped in I18nProvider
-        ├── config/constants.ts
-        ├── core/
-        │   ├── kinematics.ts  # Extrinsic XYZ (Rz(R)*Ry(P)*Rx(W)) and Tool/User frame math
-        │   ├── trajectory.ts  # Linear, Joint, and 3-point Arc path sampling
-        │   ├── weldGeometry.ts# PCA plane fit, Kasa circle center, and W/P/R orientation
-        │   ├── analyzer.ts    # Cycle time, weld/air length, and path diagnostics
-        │   └── lsExporter.ts  # ASCII FANUC .LS program generator
-        ├── i18n/              # Strongly-typed tr / en translations (persisted in localStorage)
-        ├── services/apiClient.ts
-        ├── store/useCamStore.ts
-        ├── types/fanuc.ts
-        ├── viewport/
-        │   ├── CamViewport.tsx
-        │   ├── ViewCube.tsx
-        │   ├── weldAngleBuilder.ts
-        │   ├── pathBuilder.ts
-        │   ├── torchBuilder.ts
-        │   ├── datumBuilder.ts
-        │   └── workpieceLoader.ts
-        └── components/
-            ├── TopToolbar.tsx
-            ├── SaveDialog.tsx
-            ├── UnsavedDialog.tsx
-            ├── ProgramTreePanel.tsx
-            ├── InspectorPanel.tsx
-            ├── AngleTimelineChart.tsx
-            ├── PlaybackBar.tsx
-            ├── ViewportHud.tsx
-            └── StatusBar.tsx
+├── Cargo.toml                 # Workspace: engine, plugin, host, fanuc, cnc, welding
+├── crates/
+│   ├── engine/                # CamSession, generic IR, commands, undo, .ccm envelope
+│   ├── plugin/                # plugin.json contract, Plugin trait, registry
+│   └── host/                  # HTTP, native dialogs, AppData, static UI, --app window
+├── plugins/
+│   ├── fanuc/                 # TP/LS codec, WPR, Arc Mate machine, program tree slot
+│   ├── cnc/                   # ISO 3-axis mill, G-code parse/edit, mill machine
+│   └── welding/               # Weld geometry, compensation, datum/tool/analysis slots
+├── frontend/                  # React/Three.js host shell
+├── docs/
+├── start_cellcam.bat          # Windows source launch
+├── dev.bat                    # Windows host + Vite
+├── build_exe.bat              # Windows release exe
+└── .github/workflows/build-exe.yml  # Native Windows / macOS / Linux packages
 ```
 
-## Backend (`backend/`)
+## Runtime
 
-- **`tp_codec.py`:** Implements FANUC `.TP` decompression and re-compression from scratch using Python's standard library.
-  - Pre-fills the 4096-byte LZSS ring buffer with `0x00` and initial write position `4078`.
-  - Parses `/ATTR`, `/MN`, `/POS`, and `/APPL` binary sections using big-endian integers and floats, preserving secondary position group blocks (such as `GP=0x05` / 8-byte GP3 tail after the 36-byte GP1 cartesian block).
-  - Re-encodes edited `P[n]` coordinates and motion instructions back into valid binary `.TP` containers, and supports synthesizing fresh `.TP` binaries (`encode_new_tp`) when exporting from ASCII `.LS` programs.
-- **`app_paths.py` & `recent_files.py`:** Implements standard desktop OS directory placement (`%APPDATA%\CellCAM\config` for `tool_profiles.json` and `recent_files.json`, `%LOCALAPPDATA%\CellCAM\logs\cellcam.log`, and `~/Documents/CellCAM` as default user dialog folder), automatically migrating legacy `data/tool_profiles.json` on first run.
-- **`desktop_dialogs.py`:** Serialized stdlib `tkinter.filedialog` wrapper exposing native OS Open / Save As dialogs for `.TP`, `.LS`, `.ccm`, and `.STL`/`.OBJ` files on loopback desktop sessions.
-- **`tool_profiles.py`:** Stores named virtual torch error profiles (`id`, `name`, `frame`, `scope`, `dx`, `dy`, `dz`, `dw`, `dp`, `dr`, `updatedAt`) inside `config_dir/tool_profiles.json` via atomic temp-file writes (`os.replace`).
-- **`ccm_project.py`:** Validates and atomically writes `.ccm` workspace files.
-- **`server.py`:** Serves built assets from `frontend/dist/`, launches Edge/Chrome `--app` standalone window, and restricts native dialogs / file handles (`fileId`) strictly to loopback clients (`127.0.0.1` / `::1`).
+CellCAM is a generic CAM host. The Rust process owns the session. The React UI calls `/api/execute` and `/api/inspect`. Playback stays in the viewport after one trajectory snapshot.
 
-## Real vs. Virtual Environment Model
+```text
+React/Three UI  ->  Rust HTTP host  ->  command engine  ->  CamSession
+                                                      ->  plugin host
+                                                            -> fanuc
+                                                            -> cnc
+                                                            -> welding
+```
 
-- **Real Mode (`envMode === "real"`):** Displays the unmodified source program (`realProgram`). Original `.TP` instructions and coordinates stay intact.
-- **Virtual Mode (`envMode === "virtual"`):** Applies inverse tool error compensation (`-offset`) to matching waypoints (`scope`: `weld`, `all`, or `custom` `P[n]` selection) in either `Tool` frame or `User` frame so the user works in a compensated virtual space.
-- **Compilation & Save:** When saving a `.TP` file from Virtual Mode, `useCamStore` derives positional/instruction diffs and sends them to `/api/save-tp` with the error re-applied (`+offset`) onto the original binary bytes.
+Every user action is a dotted command (`file.new`, `file.open`, `fanuc.pose.set`, `welding.datum.update`, `edit.undo`). Commands do not open dialogs. Document mutations are undo steps; a failed command leaves the document unchanged.
 
-## 3D Viewport & Rendering
+## Host
 
-- **Coordinate System:** Three.js scene uses Z-up (`camera.up.set(0, 0, 1)`), and FANUC `W, P, R` Euler angles map to `rotation.order = "ZYX"` (`R = Rz(R) * Ry(P) * Rx(W)`). Tool `+Z` runs outward along the MIG torch body from the TCP wire tip.
-- **Projections:** Starts in Orthographic mode (`"ortho"`) by default and switches cleanly to Perspective (`"persp"`) while matching the view frustum height at the current orbit target.
-- **Screen-Space Consistency (`pathBuilder.ts`, `datumBuilder.ts`):** Weld trajectories render as crisp 1px `THREE.Line` segments with pre-allocated `BufferAttribute` + `setDrawRange` active-weld highlighting. Waypoint spheres, shift shadow dots, `P[n]` labels, and datum center markers scale each frame by `worldPerPx` so markers maintain a constant pixel size regardless of zoom.
-- **Workpiece Support (`workpieceLoader.ts`):** Loads local `.STL` and `.OBJ` meshes via `STLLoader` / `OBJLoader` with transform (`x, y, z, rx, ry, rz, scale`), opacity, wireframe, and optional base64 embedding into `.ccm` files.
-- **3D Gizmo:** Uses Three.js `TransformControls` (`transform.getHelper()`) and disables `OrbitControls` during drags.
+- `CamDocument` stores machine id, workpiece, viewport, generic program IR, and plugin data.
+- Generic IR uses XYZ plus an orientation basis. The host does not know WPR, `P[n]`, or Weld Start text.
+- `file.new { machineId }` is required to start an empty project. `file.close` returns the session to the start screen.
+- Program import (`.TP` / `.LS` or mill G-code) requires an open project. The start screen opens `.ccm` projects only.
+- Open/Save extensions come from loaded importer/exporter plugins plus `.ccm`.
+- Native Open/Save dialogs, loopback `fileId` handles, recent files, and AppData stay in the Rust host.
+- Packaged builds ship the host binary next to `frontend/dist`. macOS stores config under `~/Library/Application Support/CellCAM` and logs under `~/Library/Logs/CellCAM`.
+
+## Plugins
+
+Embedded first-party plugins are in-process Rust crates with a `plugin.json` manifest and React UI slots.
+
+- **fanuc:** `.TP` / `.LS` import-export, WPR conversion, Arc Mate machine definition, program tree.
+- **cnc:** ISO 3-axis mill G-code (`.nc` / `.gcode` / `.tap` / `.cnc` / `.ngc`) import-export, G0/G1/G2/G3 path, mill machine, G-code tree.
+- **welding:** torch compensation, weld datums, process meaning of weld start/end, overlays and inspector tabs.
+
+Disabling a plugin hides its formats and panels. The host stays up.
+
+## Project start
+
+`MachineDefinition` carries vendor, controller plugin, process ids, program formats, and axis count. Welding UI appears only when the selected machine lists `welding`. The app opens on the project start screen. A new project binds the selected machine; loading a FANUC program keeps that machine id.
+
+## `.ccm`
+
+- v2: `cellcam-project` envelope with `machineId` and generic `document`.
+- v1: legacy FANUC/welding workspace; opened as `fanuc.arc-mate` plus welding plugin data.

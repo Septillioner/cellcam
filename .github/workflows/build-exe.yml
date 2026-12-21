@@ -1,4 +1,4 @@
-name: Build Windows Executable
+name: Build CellCAM
 
 on:
   push:
@@ -12,9 +12,28 @@ permissions:
   contents: write
 
 jobs:
-  build-exe:
-    name: Build CellCAM.exe (Windows x64)
-    runs-on: windows-latest
+  build:
+    name: Build ${{ matrix.artifact }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: CellCAM-windows-x64
+            binary: CellCAM.exe
+            cargo_bin: cellcam.exe
+            archive: CellCAM-windows-x64.zip
+          - os: macos-latest
+            artifact: CellCAM-macos-arm64
+            binary: CellCAM
+            cargo_bin: cellcam
+            archive: CellCAM-macos-arm64.tar.gz
+          - os: ubuntu-latest
+            artifact: CellCAM-linux-x64
+            binary: cellcam
+            cargo_bin: cellcam
+            archive: CellCAM-linux-x64.tar.gz
 
     steps:
       - name: Checkout repository
@@ -33,36 +52,51 @@ jobs:
           npm ci
           npm run build
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-
-      - name: Install PyInstaller
+      - name: Install Linux dialog libraries
+        if: runner.os == 'Linux'
         run: |
-          python -m pip install --upgrade pip
-          pip install pyinstaller
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libxdo-dev
 
-      - name: Package CellCAM.exe
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build CellCAM host
+        run: cargo build -p cellcam-host --release
+
+      - name: Stage package
+        shell: bash
+        run: |
+          package_dir="dist/${{ matrix.artifact }}"
+          mkdir -p "$package_dir/frontend"
+          cp "target/release/${{ matrix.cargo_bin }}" "$package_dir/${{ matrix.binary }}"
+          cp -R frontend/dist "$package_dir/frontend/dist"
+          if [ "${{ runner.os }}" != "Windows" ]; then
+            chmod +x "$package_dir/${{ matrix.binary }}"
+          fi
+
+      - name: Archive package
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            7z a "dist/${{ matrix.archive }}" "./dist/${{ matrix.artifact }}/*"
+          else
+            tar -C dist -czf "dist/${{ matrix.archive }}" "${{ matrix.artifact }}"
+          fi
+
+      - name: Smoke-test packaged binary (Windows)
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          pyinstaller `
-            --noconfirm `
-            --clean `
-            --onefile `
-            --name CellCAM `
-            --paths backend `
-            --add-data "frontend/dist;frontend/dist" `
-            backend/server.py
-
-      - name: Smoke-test CellCAM.exe
-        shell: pwsh
-        run: |
-          $exe = Resolve-Path "dist/CellCAM.exe"
+          $packageDir = Resolve-Path "dist/${{ matrix.artifact }}"
+          $exe = Join-Path $packageDir "${{ matrix.binary }}"
+          $smokeRoot = Join-Path $env:RUNNER_TEMP "cellcam-smoke-run"
           $smokeData = Join-Path $env:RUNNER_TEMP "cellcam-smoke-data"
+          if (Test-Path $smokeRoot) { Remove-Item -Recurse -Force $smokeRoot }
           if (Test-Path $smokeData) { Remove-Item -Recurse -Force $smokeData }
+          New-Item -ItemType Directory -Force -Path $smokeRoot | Out-Null
 
-          $proc = Start-Process -FilePath $exe -ArgumentList "--host", "127.0.0.1", "--port", "18888", "--dir", $smokeData, "--no-browser" -PassThru
+          $proc = Start-Process -FilePath $exe -WorkingDirectory $smokeRoot -ArgumentList "--host", "127.0.0.1", "--port", "18888", "--dir", $smokeData, "--no-browser" -PassThru
           try {
             $ready = $false
             for ($i = 0; $i -lt 30; $i++) {
@@ -77,7 +111,12 @@ jobs:
               }
             }
             if (-not $ready) {
-              throw "CellCAM.exe failed health check."
+              throw "CellCAM failed health check."
+            }
+
+            $commands = Invoke-RestMethod -Uri "http://127.0.0.1:18888/api/commands" -TimeoutSec 5
+            if (-not $commands) {
+              throw "Command list was empty."
             }
 
             $indexResp = Invoke-WebRequest -Uri "http://127.0.0.1:18888/" -UseBasicParsing -TimeoutSec 5
@@ -93,16 +132,67 @@ jobs:
             }
           }
 
-      - name: Upload CellCAM.exe artifact
+      - name: Smoke-test packaged binary (macOS / Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          package_dir="$(pwd)/dist/${{ matrix.artifact }}"
+          smoke_root="${RUNNER_TEMP}/cellcam-smoke-run"
+          smoke_data="${RUNNER_TEMP}/cellcam-smoke-data"
+          rm -rf "$smoke_root" "$smoke_data"
+          mkdir -p "$smoke_root"
+          (
+            cd "$smoke_root"
+            "$package_dir/${{ matrix.binary }}" --host 127.0.0.1 --port 18888 --dir "$smoke_data" --no-browser
+          ) &
+          pid=$!
+          cleanup() {
+            if kill -0 "$pid" 2>/dev/null; then
+              kill "$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
+            fi
+          }
+          trap cleanup EXIT
+
+          ready=0
+          for _ in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:18888/api/health" | grep -q '"status":"ok"'; then
+              ready=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "CellCAM failed health check."
+            exit 1
+          fi
+
+          commands="$(curl -fsS "http://127.0.0.1:18888/api/commands")"
+          if [ -z "$commands" ]; then
+            echo "Command list was empty."
+            exit 1
+          fi
+
+          status="$(curl -sS -o /dev/null -w "%{http_code}" "http://127.0.0.1:18888/")"
+          if [ "$status" != "200" ]; then
+            echo "Unexpected HTTP status for '/': $status"
+            exit 1
+          fi
+          if [ ! -d "$smoke_data" ]; then
+            echo "Expected data directory was not created at $smoke_data"
+            exit 1
+          fi
+
+      - name: Upload package artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CellCAM-win64-exe
-          path: dist/CellCAM.exe
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.archive }}
           if-no-files-found: error
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/CellCAM.exe
+          files: dist/${{ matrix.archive }}
           generate_release_notes: true

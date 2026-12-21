@@ -20,6 +20,7 @@ import type {
 } from "../types/fanuc";
 import { buildDatumScene, type BuiltDatumScene } from "./datumBuilder";
 import { buildPathScene, type BuiltPathScene, type ShadowDataInput } from "./pathBuilder";
+import { buildMillCutter, type MillCutterRig } from "./millCutterBuilder";
 import { buildWeldingTorch, type TorchRig } from "./torchBuilder";
 import { ViewCube } from "./ViewCube";
 import { buildWeldAngleOverlay, type WeldAngleOverlay } from "./weldAngleBuilder";
@@ -39,6 +40,8 @@ interface CamViewportProps {
   playbackRate: number;
   projectionMode: ProjectionMode;
   showTorch: boolean;
+  showCutter: boolean;
+  millLabels: boolean;
   showLabels: boolean;
   showGrid: boolean;
   showPushAngle: boolean;
@@ -164,6 +167,8 @@ export const CamViewport: React.FC<CamViewportProps> = ({
   playbackRate,
   projectionMode,
   showTorch,
+  showCutter,
+  millLabels,
   showLabels,
   showGrid,
   showPushAngle,
@@ -194,6 +199,7 @@ export const CamViewport: React.FC<CamViewportProps> = ({
   const transformRef = useRef<TransformControls | null>(null);
   const gizmoProxyRef = useRef<THREE.Object3D | null>(null);
   const torchRef = useRef<TorchRig | null>(null);
+  const cutterRef = useRef<MillCutterRig | null>(null);
   const pathSceneRef = useRef<BuiltPathScene | null>(null);
   const datumSceneRef = useRef<BuiltDatumScene | null>(null);
   const angleOverlayRef = useRef<WeldAngleOverlay | null>(null);
@@ -215,6 +221,7 @@ export const CamViewport: React.FC<CamViewportProps> = ({
     playbackRate,
     projectionMode,
     showTorch,
+    showCutter,
     showPushAngle,
     showTorchAngle,
     selectedPosId,
@@ -236,6 +243,7 @@ export const CamViewport: React.FC<CamViewportProps> = ({
     playbackRate,
     projectionMode,
     showTorch,
+    showCutter,
     showPushAngle,
     showTorchAngle,
     selectedPosId,
@@ -357,6 +365,11 @@ export const CamViewport: React.FC<CamViewportProps> = ({
     scene.add(torch.root);
     torchRef.current = torch;
 
+    const cutter = buildMillCutter();
+    cutter.root.visible = false;
+    scene.add(cutter.root);
+    cutterRef.current = cutter;
+
     const angleOverlay = buildWeldAngleOverlay();
     scene.add(angleOverlay.group);
     angleOverlayRef.current = angleOverlay;
@@ -476,8 +489,12 @@ export const CamViewport: React.FC<CamViewportProps> = ({
           pose.r * SIM_CONSTANTS.DEG_TO_RAD,
           "ZYX"
         );
+        cutter.root.visible = state.showCutter;
+        cutter.root.position.set(pose.pos.x, pose.pos.y, pose.pos.z);
+        cutter.root.rotation.set(0, 0, 0);
       } else {
         torch.root.visible = false;
+        cutter.root.visible = false;
       }
 
       const activeWp = state.trajectory.waypoints.find((w) => w.line.lineNumber === state.activeLineNumber);
@@ -514,6 +531,7 @@ export const CamViewport: React.FC<CamViewportProps> = ({
       transform.dispose();
       orbit.dispose();
       torch.dispose();
+      cutter.dispose();
       angleOverlay.dispose();
       cadGrid.dispose();
       bgTex.dispose();
@@ -582,17 +600,19 @@ export const CamViewport: React.FC<CamViewportProps> = ({
     const bounds = computePointsSpan(trajectory.waypoints.map((w) => w.pos));
     spanRef.current = bounds.span;
     torchRef.current?.setScaleFromSpan(bounds.span);
+    cutterRef.current?.setScaleFromSpan(bounds.span);
 
     const built = buildPathScene(
       trajectory,
       bounds.span,
       shadowData,
-      program?.positions ?? {}
+      program?.positions ?? {},
+      millLabels ? "cnc" : "fanuc"
     );
     built.setLabelsVisible(showLabels);
     scene.add(built.group);
     pathSceneRef.current = built;
-  }, [program?.positions, shadowData, trajectory]);
+  }, [millLabels, program?.positions, shadowData, trajectory]);
 
   useEffect(() => {
     pathSceneRef.current?.setLabelsVisible(showLabels);
@@ -750,6 +770,7 @@ export const CamViewport: React.FC<CamViewportProps> = ({
     const { center, span } = computePointsSpan(targetPoints);
     spanRef.current = span;
     torchRef.current?.setScaleFromSpan(span);
+    cutterRef.current?.setScaleFromSpan(span);
     orbit.target.copy(center);
 
     const dir = CAMERA_PRESET_DIRS.iso;

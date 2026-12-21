@@ -5,6 +5,7 @@ import {
   Check,
   Compass,
   Crosshair,
+  Drill,
   Download,
   Eye,
   FileCode2,
@@ -38,7 +39,10 @@ import type { OpenDocumentTab } from "../types/fanuc";
 
 interface TopToolbarProps {
   store: CamStore;
-  onOpenFile: () => void;
+  onNewProject: () => void;
+  onOpenProject: () => void;
+  onLoadProgram: () => void;
+  onCloseProject: () => void;
   onOpenWorkpiece: () => void;
   onOpenRecentFile: (id: string) => void;
   onOpenWorkspaceFile: (name: string) => void;
@@ -51,7 +55,7 @@ interface TopToolbarProps {
   openFileInputRef: React.RefObject<HTMLInputElement | null>;
 }
 
-type MenuId = "file" | "edit" | "view" | "env";
+type MenuId = "file" | "edit" | "view" | "weld";
 
 type MenuEntry =
   | { kind: "sep"; key: string }
@@ -74,7 +78,10 @@ type MenuEntry =
 
 export const TopToolbar: React.FC<TopToolbarProps> = ({
   store,
-  onOpenFile,
+  onNewProject,
+  onOpenProject,
+  onLoadProgram,
+  onCloseProject,
   onOpenWorkpiece,
   onOpenRecentFile,
   onOpenWorkspaceFile,
@@ -91,14 +98,22 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   const menuStripRef = useRef<HTMLDivElement | null>(null);
   const [openMenu, setOpenMenu] = useState<MenuId | null>(null);
 
-  const isVirtual = store.envMode === "virtual";
   const isOrtho = store.projectionMode === "ortho";
-  const hasTpSource = Boolean(
-    store.sourceFileId || store.sourceBase64 || (store.sourceMode === "server" && /\.tp$/i.test(store.sourceName))
+  const hasProgramSource = Boolean(
+    store.sourceFileId ||
+      store.sourceBase64 ||
+      store.gcodeProgram ||
+      (store.sourceMode === "server" && (/\.tp$/i.test(store.sourceName) || Boolean(store.sourceName)))
   );
   const canOverwrite = Boolean(
-    store.sourceFileId || (store.sourceMode === "server" && /\.tp$/i.test(store.sourceName))
+    store.sourceFileId ||
+      store.gcodeProgram ||
+      (store.sourceMode === "server" && /\.tp$/i.test(store.sourceName))
   );
+  const programAccept = store.cncEnabled
+    ? ".nc,.NC,.gcode,.GCODE,.tap,.TAP,.cnc,.CNC,.ngc,.NGC"
+    : ".tp,.TP,.ls,.LS";
+  const hasLoadedProgram = Boolean(store.activeProgram || store.gcodeProgram);
 
   const selectedProf = store.toolProfiles.find((p) => p.id === store.selectedProfileId);
   const toolSummary = selectedProf
@@ -168,10 +183,22 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
       items: [
         {
           kind: "item",
-          key: "open",
-          label: t("menu.file.open"),
+          key: "new",
+          label: t("menu.file.new"),
+          onSelect: onNewProject,
+        },
+        {
+          kind: "item",
+          key: "open-project",
+          label: t("menu.file.openProject"),
+          onSelect: onOpenProject,
+        },
+        {
+          kind: "item",
+          key: "load-program",
+          label: store.cncEnabled ? t("menu.file.loadGcode") : t("menu.file.loadProgram"),
           shortcut: "Ctrl+O",
-          onSelect: onOpenFile,
+          onSelect: onLoadProgram,
         },
         {
           kind: "submenu",
@@ -211,7 +238,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         {
           kind: "item",
           key: "save",
-          label: isVirtual ? t("menu.file.saveReal") : t("menu.file.save"),
+          label: t("menu.file.save"),
           shortcut: "Ctrl+S",
           disabled: !canOverwrite || store.busy,
           onSelect: onQuickSave,
@@ -219,9 +246,9 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         {
           kind: "item",
           key: "save-as",
-          label: isVirtual ? t("menu.file.compileReal") : t("menu.file.saveAs"),
+          label: t("menu.file.saveAs"),
           shortcut: "Ctrl+Shift+S",
-          disabled: !store.activeProgram || store.busy,
+          disabled: !hasLoadedProgram || store.busy,
           onSelect: onOpenSaveAs,
         },
         {
@@ -229,30 +256,42 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           key: "save-ccm",
           label: t("menu.file.saveCcm"),
           shortcut: "Ctrl+Shift+C",
-          disabled: !store.activeProgram || store.busy,
+          disabled: !store.hasProject || store.busy,
           onSelect: onOpenSaveCcm,
         },
         {
           kind: "item",
           key: "save-ccm-as",
           label: t("menu.file.saveCcmAs"),
-          disabled: !store.activeProgram || store.busy,
+          disabled: !store.hasProject || store.busy,
           onSelect: onOpenSaveCcmAs,
         },
-        {
-          kind: "item",
-          key: "export-tp",
-          label: t("menu.file.exportTp"),
-          disabled: !store.activeProgram || store.busy,
-          onSelect: () => void store.exportTp(),
-        },
-        {
-          kind: "item",
-          key: "export-ls",
-          label: t("menu.file.exportLs"),
-          disabled: !store.activeProgram || store.busy,
-          onSelect: () => void store.downloadLs(),
-        },
+        ...(store.cncEnabled
+          ? [
+              {
+                kind: "item" as const,
+                key: "export-gcode",
+                label: t("menu.file.exportGcode"),
+                disabled: !store.gcodeProgram || store.busy,
+                onSelect: () => void store.saveGcode(store.sourceName || "program.nc", false),
+              },
+            ]
+          : [
+              {
+                kind: "item" as const,
+                key: "export-tp",
+                label: t("menu.file.exportTp"),
+                disabled: !store.activeProgram || store.busy,
+                onSelect: () => void store.exportTp(),
+              },
+              {
+                kind: "item" as const,
+                key: "export-ls",
+                label: t("menu.file.exportLs"),
+                disabled: !store.activeProgram || store.busy,
+                onSelect: () => void store.downloadLs(),
+              },
+            ]),
         { kind: "sep", key: "sep-file-2" },
         {
           kind: "item",
@@ -261,6 +300,13 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           shortcut: "Ctrl+W",
           disabled: !store.activeTabKey || store.busy,
           onSelect: () => onCloseTab(store.activeTabKey),
+        },
+        {
+          kind: "item",
+          key: "close-project",
+          label: t("menu.file.closeProject"),
+          disabled: store.busy,
+          onSelect: onCloseProject,
         },
       ],
     },
@@ -344,12 +390,16 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           shortcut: "F",
           onSelect: () => store.requestCameraFocus("all"),
         },
-        {
-          kind: "item",
-          key: "weld",
-          label: t("menu.view.weld"),
-          onSelect: () => store.requestCameraFocus("weld"),
-        },
+        ...(store.weldingEnabled
+          ? [
+              {
+                kind: "item" as const,
+                key: "weld",
+                label: t("menu.view.weld"),
+                onSelect: () => store.requestCameraFocus("weld"),
+              },
+            ]
+          : []),
         {
           kind: "item",
           key: "iso",
@@ -357,13 +407,28 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           onSelect: () => store.requestCameraFocus("preset", "iso"),
         },
         { kind: "sep", key: "sep-view-2" },
-        {
-          kind: "item",
-          key: "torch",
-          label: t("menu.view.torch"),
-          checked: store.showTorch,
-          onSelect: () => store.setShowTorch(!store.showTorch),
-        },
+        ...(store.weldingEnabled
+          ? [
+              {
+                kind: "item" as const,
+                key: "torch",
+                label: t("menu.view.torch"),
+                checked: store.showTorch,
+                onSelect: () => store.setShowTorch(!store.showTorch),
+              },
+            ]
+          : []),
+        ...(store.cncEnabled
+          ? [
+              {
+                kind: "item" as const,
+                key: "cutter",
+                label: t("menu.view.cutter"),
+                checked: store.showCutter,
+                onSelect: () => store.setShowCutter(!store.showCutter),
+              },
+            ]
+          : []),
         {
           kind: "item",
           key: "labels",
@@ -378,42 +443,46 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           checked: store.showGrid,
           onSelect: () => store.setShowGrid(!store.showGrid),
         },
-        {
-          kind: "item",
-          key: "shadow",
-          label: t("menu.view.shadow"),
-          checked: store.showShadow,
-          onSelect: () => store.setShowShadow(!store.showShadow),
-        },
-        {
-          kind: "item",
-          key: "datum",
-          label: t("menu.view.datum"),
-          checked: store.showVirtualObjects,
-          onSelect: () => store.setShowVirtualObjects(!store.showVirtualObjects),
-        },
-        { kind: "sep", key: "sep-view-weld" },
-        {
-          kind: "item",
-          key: "push-angle",
-          label: t("menu.view.pushAngle"),
-          checked: store.showPushAngle,
-          onSelect: () => store.setShowPushAngle(!store.showPushAngle),
-        },
-        {
-          kind: "item",
-          key: "torch-angle",
-          label: t("menu.view.torchAngle"),
-          checked: store.showTorchAngle,
-          onSelect: () => store.setShowTorchAngle(!store.showTorchAngle),
-        },
-        {
-          kind: "item",
-          key: "angle-chart",
-          label: t("menu.view.angleChart"),
-          checked: store.showAngleChart,
-          onSelect: () => store.setShowAngleChart(!store.showAngleChart),
-        },
+        ...(store.weldingEnabled
+          ? [
+              {
+                kind: "item" as const,
+                key: "shadow",
+                label: t("menu.view.shadow"),
+                checked: store.showShadow,
+                onSelect: () => store.setShowShadow(!store.showShadow),
+              },
+              {
+                kind: "item" as const,
+                key: "datum",
+                label: t("menu.view.datum"),
+                checked: store.showVirtualObjects,
+                onSelect: () => store.setShowVirtualObjects(!store.showVirtualObjects),
+              },
+              { kind: "sep" as const, key: "sep-view-weld" },
+              {
+                kind: "item" as const,
+                key: "push-angle",
+                label: t("menu.view.pushAngle"),
+                checked: store.showPushAngle,
+                onSelect: () => store.setShowPushAngle(!store.showPushAngle),
+              },
+              {
+                kind: "item" as const,
+                key: "torch-angle",
+                label: t("menu.view.torchAngle"),
+                checked: store.showTorchAngle,
+                onSelect: () => store.setShowTorchAngle(!store.showTorchAngle),
+              },
+              {
+                kind: "item" as const,
+                key: "angle-chart",
+                label: t("menu.view.angleChart"),
+                checked: store.showAngleChart,
+                onSelect: () => store.setShowAngleChart(!store.showAngleChart),
+              },
+            ]
+          : []),
         { kind: "sep", key: "sep-view-3" },
         ...SUPPORTED_LANGUAGES.map((entry) => ({
           kind: "item" as const,
@@ -424,24 +493,9 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         })),
       ],
     },
-    env: {
-      label: t("menu.env"),
+    weld: {
+      label: t("menu.weld"),
       items: [
-        {
-          kind: "item",
-          key: "env-real",
-          label: t("menu.env.real"),
-          checked: !isVirtual,
-          onSelect: () => store.switchEnvironment("real"),
-        },
-        {
-          kind: "item",
-          key: "env-virtual",
-          label: t("menu.env.virtual"),
-          checked: isVirtual,
-          onSelect: () => store.switchEnvironment("virtual"),
-        },
-        { kind: "sep", key: "sep-env-1" },
         {
           kind: "item",
           key: "env-center-weld",
@@ -511,7 +565,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           </div>
 
           <div className="menu-strip">
-            {(Object.keys(menus) as MenuId[]).map((id) => {
+            {(Object.keys(menus) as MenuId[]).filter((id) => id !== "weld" || store.weldingEnabled).map((id) => {
               const def = menus[id];
               const isOpen = openMenu === id;
               return (
@@ -539,16 +593,16 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             <button
               type="button"
               className="qat-btn"
-              title={t("qat.open")}
-              onClick={onOpenFile}
+              title={t("qat.loadProgram")}
+              onClick={onLoadProgram}
             >
               <FolderOpen size={13} />
             </button>
             <button
               type="button"
               className="qat-btn"
-              title={isVirtual ? t("qat.saveReal") : t("qat.save")}
-              disabled={!hasTpSource || store.busy}
+              title={t("qat.save")}
+              disabled={!hasProgramSource || store.busy}
               onClick={onQuickSave}
             >
               <Save size={13} />
@@ -556,8 +610,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             <button
               type="button"
               className="qat-btn"
-              title={isVirtual ? t("qat.compileReal") : t("qat.saveAs")}
-              disabled={!store.activeProgram || store.busy}
+              title={t("qat.saveAs")}
+              disabled={!hasLoadedProgram || store.busy}
               onClick={onOpenSaveAs}
             >
               <FilePlus2 size={13} />
@@ -566,11 +620,23 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               type="button"
               className="qat-btn"
               title={t("qat.saveCcm")}
-              disabled={!store.activeProgram || store.busy}
+              disabled={!store.hasProject || store.busy}
               onClick={onOpenSaveCcm}
             >
               <Package size={13} />
             </button>
+            {store.cncEnabled ? (
+            <button
+              type="button"
+              className="qat-btn"
+              title={t("qat.exportGcode")}
+              disabled={!store.gcodeProgram || store.busy}
+              onClick={() => void store.saveGcode(store.sourceName || "program.nc", false)}
+            >
+              <FileOutput size={13} />
+            </button>
+            ) : (
+            <>
             <button
               type="button"
               className="qat-btn"
@@ -589,6 +655,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             >
               <Download size={13} />
             </button>
+            </>
+            )}
             <button
               type="button"
               className="qat-btn"
@@ -625,24 +693,6 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             ))}
           </div>
 
-          <div className="menubar-sep" />
-
-          <div className="env-switch">
-            <button
-              type="button"
-              className={`env-btn ${!isVirtual ? "active-real" : ""}`}
-              onClick={() => store.switchEnvironment("real")}
-            >
-              {t("env.realShort")}
-            </button>
-            <button
-              type="button"
-              className={`env-btn ${isVirtual ? "active-virtual" : ""}`}
-              onClick={() => store.switchEnvironment("virtual")}
-            >
-              {t("env.virtualShort")}
-            </button>
-          </div>
         </div>
       </div>
 
@@ -654,7 +704,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             return (
               <div
                 key={tab.key}
-                className={`doc-tab ${isCcm ? "is-ccm" : ""} ${isActive ? "active" : ""} ${isActive && isVirtual ? "virtual" : ""}`}
+                className={`doc-tab ${isCcm ? "is-ccm" : ""} ${isActive ? "active" : ""}`}
                 title={tab.folder ? `${tab.folder}/${tab.name}` : tab.name}
                 onClick={() => {
                   if (!isActive) onSwitchTab(tab);
@@ -684,7 +734,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             type="button"
             className="qat-btn"
             title={t("qat.saveCcm")}
-            disabled={!store.activeProgram || store.busy}
+            disabled={!store.hasProject || store.busy}
             onClick={onOpenSaveCcm}
           >
             <Package size={12} />
@@ -692,8 +742,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           <button
             type="button"
             className="qat-btn"
-            title={t("qat.open")}
-            onClick={onOpenFile}
+            title={t("qat.loadProgram")}
+            onClick={onLoadProgram}
           >
             <Plus size={13} />
           </button>
@@ -729,6 +779,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               <Move size={15} />
               <span>{t("ribbon.btn.move")}</span>
             </button>
+            {!store.cncEnabled && (
             <button
               type="button"
               className={`ribbon-btn ${store.gizmoMode === "rotate" ? "active" : ""}`}
@@ -738,6 +789,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               <RotateCw size={15} />
               <span>{t("ribbon.btn.rotate")}</span>
             </button>
+            )}
             <button
               type="button"
               className="ribbon-btn"
@@ -785,6 +837,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               {isOrtho ? <Box size={15} /> : <Layers size={15} />}
               <span>{isOrtho ? t("ribbon.btn.ortho") : t("ribbon.btn.persp")}</span>
             </button>
+            {store.weldingEnabled && (
             <button
               type="button"
               className={`ribbon-btn ${store.showTorch ? "active" : ""}`}
@@ -793,6 +846,17 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               <Flame size={15} />
               <span>{t("ribbon.btn.torch")}</span>
             </button>
+            )}
+            {store.cncEnabled && (
+            <button
+              type="button"
+              className={`ribbon-btn ${store.showCutter ? "active" : ""}`}
+              onClick={() => store.setShowCutter(!store.showCutter)}
+            >
+              <Drill size={15} />
+              <span>{t("ribbon.btn.cutter")}</span>
+            </button>
+            )}
             <button
               type="button"
               className={`ribbon-btn ${store.showLabels ? "active" : ""}`}
@@ -809,6 +873,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               <Grid size={15} />
               <span>{t("ribbon.btn.grid")}</span>
             </button>
+            {store.weldingEnabled && (
             <button
               type="button"
               className={`ribbon-btn ${store.showShadow ? "active" : ""}`}
@@ -818,6 +883,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               <Eye size={15} />
               <span>{t("ribbon.btn.shadow")}</span>
             </button>
+            )}
+            {store.weldingEnabled && (
             <button
               type="button"
               className={`ribbon-btn ${store.showVirtualObjects ? "active" : ""}`}
@@ -826,6 +893,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               <Compass size={15} />
               <span>{t("ribbon.btn.datum")}</span>
             </button>
+            )}
           </div>
           <div className="ribbon-label">{t("ribbon.view")}</div>
         </div>
@@ -843,6 +911,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               <Maximize2 size={15} />
               <span>{t("ribbon.btn.fit")}</span>
             </button>
+            {store.weldingEnabled && (
             <button
               type="button"
               className="ribbon-btn"
@@ -852,6 +921,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               <Crosshair size={15} />
               <span>{t("ribbon.btn.weld")}</span>
             </button>
+            )}
             <button
               type="button"
               className="ribbon-btn"
@@ -865,6 +935,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           <div className="ribbon-label">{t("ribbon.camera")}</div>
         </div>
 
+        {store.weldingEnabled && (
+          <>
         <div className="ribbon-sep" />
 
         <div className="ribbon-group">
@@ -925,12 +997,14 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           </div>
           <div className="ribbon-label">{t("ribbon.tool")}</div>
         </div>
+          </>
+        )}
       </div>
 
       <input
         ref={openFileInputRef}
         type="file"
-        accept=".tp,.TP,.ls,.LS,.ccm,.CCM"
+        accept={programAccept}
         className="hidden-input"
         onChange={(e) => {
           const file = e.target.files?.[0];

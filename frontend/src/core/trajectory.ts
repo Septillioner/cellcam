@@ -74,6 +74,8 @@ function computeSegmentDuration(distMm: number, line: TpLine): number {
     speedMmSec = SIM_CONSTANTS.DEFAULT_WELD_MM_PER_SEC;
   } else if (line.speedUnit === "cm/min" && line.speed && line.speed > 0) {
     speedMmSec = (line.speed * 10) / 60;
+  } else if (line.speedUnit === "mm/min" && line.speed && line.speed > 0) {
+    speedMmSec = line.speed / 60;
   } else if (line.speedUnit === "mm/sec" && line.speed && line.speed > 0) {
     speedMmSec = line.speed;
   }

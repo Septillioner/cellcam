@@ -1,61 +1,83 @@
 # CellCAM
 
-Web-based CAM application for FANUC robot welding programs (`.TP`, `.LS`) and portable workspace projects (`.ccm`), providing 3D simulation, lossless binary `.TP` editing, virtual torch offset compensation, and weld plane/center analysis.
+Generic CAM host with a Rust command engine and embedded FANUC, CNC, and welding plugins. The React + Three.js shell opens, edits, simulates, and saves robot programs, mill G-code, and `.ccm` projects.
 
 ## Highlights
 
-- **Lossless `.TP` Binary Codec:** Decodes LZSS-compressed FANUC `.TP` programs, edits positions/instructions, and re-encodes back to `.TP` without external Python dependencies.
-- **Portable `.ccm` Workspaces:** Bundles source `.TP`/`.LS` data, Real/Virtual state, torch error profile, virtual weld datums, optional embedded `.STL`/`.OBJ` workpiece, and viewport toggles in a single `cellcam-project` (`v1`) file.
-- **CAD/CAM 3D Viewport:** Default Orthographic projection with frustum-matched Perspective toggle (`O`), CSS 3D ViewCube, 3D translate/rotate gizmo (`G` / `R`), crisp 1px trajectories, and live DRO readout.
-- **Real / Virtual Tool Compensation:** Strips tool error (`Tool` or `User` frame) in Virtual Mode for clean editing and re-applies the offset on `.TP` compile/save, with Shift Preview (`Öteleme`) comparison.
-- **Weld Plane, Center & Torch Orientation:** Extracts PCA weld planes and Kasa circle centers, shifts weld center to `(0, 0, 0)` via a generated `User Frame` profile, and computes `W, P, R` torch angles relative to center/normal.
-- **Standard Desktop Workflow:** Uses native OS Open / Save As dialogs, stores profiles and recent files under `%APPDATA%\CellCAM\`, writes rotating logs to `%LOCALAPPDATA%\CellCAM\logs\`, opens in a frameless Edge/Chrome `--app` desktop window, supports open document tabs (`Ctrl+W`) with unsaved-changes prompts, and provides drag-resizable side panels.
-- **Multi-Language UI:** Turkish (`tr`, default) and English (`en`).
+- **Rust host:** session, commands, HTTP, native dialogs, AppData, and the desktop `--app` window.
+- **Plugin contract:** embedded `fanuc`, `cnc`, and `welding` crates register importers, exporters, commands, and UI slots.
+- **Machine-first projects:** the app opens on a project start screen. `file.new` requires a machine. Catalog entries are FANUC Arc Mate and an ISO 3-axis mill.
+- **Lossless `.TP` codec:** FANUC binary decode/encode lives in the FANUC plugin.
+- **`.ccm` v2 envelope:** generic document plus plugin data. v1 files still open as FANUC + welding.
+- **Studio flow:** open a `.ccm` project, load a machine program (`.TP` / `.LS` or mill G-code), edit, simulate, and save.
 
-## Tech Stack & Requirements
+## Tech Stack
 
-- **Backend:** Python 3 stdlib (`ThreadingHTTPServer`, `struct`, `json`) — verified on Python 3.13
-- **Frontend:** React 19, TypeScript 5.7, Vite 6, Three.js (`0.172`), `lucide-react` — verified on Node v22
+- **Host / engine:** Rust (Cargo workspace)
+- **Frontend:** React 19, TypeScript 5.7, Vite 6, Three.js
+
+Python is not required.
 
 ## Quick Start
 
-### Windows (Standalone `.exe` or Batch)
+### Windows
 
-- **Standalone Executable (`CellCAM.exe`):** Download `CellCAM.exe` from GitHub Actions artifacts or GitHub Releases (`v*` tags), or build it locally by running [build_exe.bat](build_exe.bat) (`dist\CellCAM.exe`). Double-click `CellCAM.exe` to open CellCAM in a desktop app window and open/save `.TP`, `.LS`, or `.ccm` files anywhere on your PC.
-- **From Source (`start_cellcam.bat`):** Run [start_cellcam.bat](start_cellcam.bat) to build `frontend/dist/` if needed, start the server on `0.0.0.0:8888`, and launch the desktop window.
-- **Development Mode (`dev.bat` + `.env.dev`):** Run [dev.bat](dev.bat) to load [.env.dev](.env.dev), start `backend/server.py` (`--no-browser`) alongside the Vite hot-reload server, and open the live dev desktop window.
+- **From source:** [start_cellcam.bat](start_cellcam.bat) builds `frontend/dist/` if needed, starts the Rust host, and opens the desktop window.
+- **Development:** [dev.bat](dev.bat) starts the host and Vite.
+- **Executable:** [build_exe.bat](build_exe.bat) writes `dist\CellCAM.exe`.
 
-### Manual Build & Development
+### macOS / Linux
 
-```powershell
-# Build frontend production bundle
+Build the UI, then start the host:
+
+```bash
 cd frontend
 npm install
 npm run build
 cd ..
-
-# Option A: Start Python server directly (defaults: 0.0.0.0:8888, data dir: ./data)
-python -u backend/server.py
-
-# Option B: Build standalone Windows dist\CellCAM.exe locally
-pip install pyinstaller
-python -m PyInstaller --noconfirm --clean --onefile --name CellCAM --paths backend --add-data "frontend\dist;frontend/dist" backend/server.py
+cargo run -p cellcam-host -- --open-browser
 ```
 
-For Vite hot-reload development (proxies `/api` to `127.0.0.1:8888`):
+Linux native dialogs need GTK 3 development packages (`libgtk-3-dev`).
+
+### Manual
 
 ```powershell
-# Terminal 1
-python -u backend/server.py
+cd frontend
+npm install
+npm run build
+cd ..
+cargo run -p cellcam-host -- --open-browser
+```
 
-# Terminal 2
+Vite development proxies `/api` to `127.0.0.1:8888`:
+
+```powershell
+cargo run -p cellcam-host -- --host 127.0.0.1 --port 8888 --no-browser
 cd frontend
 npm run dev
 ```
 
+### CI packages
+
+GitHub Actions builds native packages on Windows, macOS, and Linux. Each archive contains the host binary and `frontend/dist/`:
+
+- `CellCAM-windows-x64.zip`
+- `CellCAM-macos-arm64.tar.gz`
+- `CellCAM-linux-x64.tar.gz`
+
+## HTTP
+
+- `GET /api/health`
+- `GET /api/commands`
+- `POST /api/execute` `{ "command": "file.new", "params": { "machineId": "fanuc.arc-mate" } }`
+- `GET /api/inspect`
+
+Legacy desktop routes (`/api/dialog/*`, `/api/parse-tp`, `/api/save-tp`, `/api/save-ccm`) still work and delegate to the same session.
+
 ## Documentation
 
-- [Architecture & Subsystems](docs/architecture.md) — Directory layout, `.TP` binary codec, Real/Virtual kinematics, and 3D viewport design
-- [Virtual Weld Geometry & Orientation](docs/weld-geometry.md) — PCA plane fitting, Kasa circle center extraction, Center Weld to Origin, and `W, P, R` calculation
-- [`.ccm` Format, REST API & Configuration](docs/ccm-format-and-api.md) — Server flags/env vars, HTTP endpoints, `cellcam-project` v1 schema, and `data/` + `.gitignore` isolation
-- [Shortcuts & Viewport Controls](docs/shortcuts.md) — Keyboard shortcuts, gizmo controls, and ViewCube navigation
+- [Architecture](docs/architecture.md)
+- [Virtual weld geometry](docs/weld-geometry.md)
+- [`.ccm` format and API](docs/ccm-format-and-api.md)
+- [Shortcuts](docs/shortcuts.md)

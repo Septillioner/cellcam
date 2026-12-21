@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AngleTimelineChart } from "./components/AngleTimelineChart";
+import { AngleTimelineChart } from "../../plugins/welding/ui/AngleTimelineChart";
 import { InspectorPanel } from "./components/InspectorPanel";
 import { PlaybackBar } from "./components/PlaybackBar";
-import { ProgramTreePanel } from "./components/ProgramTreePanel";
+import { ProjectStartScreen } from "./components/ProjectStartScreen";
+import { ProgramTreePanel as CncProgramTreePanel } from "../../plugins/cnc/ui/ProgramTreePanel";
+import { ProgramTreePanel } from "../../plugins/fanuc/ui/ProgramTreePanel";
 import { SaveDialog, type SaveDialogMode } from "./components/SaveDialog";
 import { StatusBar } from "./components/StatusBar";
 import { TopToolbar } from "./components/TopToolbar";
@@ -44,6 +46,7 @@ export const App: React.FC = () => {
   const [rightWidth, setRightWidth] = useState<number>(() => loadPanelWidth(RIGHT_WIDTH_KEY, DEFAULT_RIGHT_WIDTH));
   const [resizingSide, setResizingSide] = useState<"left" | "right" | null>(null);
   const openFileInputRef = useRef<HTMLInputElement | null>(null);
+  const openProjectInputRef = useRef<HTMLInputElement | null>(null);
 
   const shadowData: ShadowDataInput | null = useMemo(() => {
     if (!store.shadowPoints) return null;
@@ -58,9 +61,8 @@ export const App: React.FC = () => {
   useEffect(() => {
     const docLabel = store.activeCcmName || store.sourceName || t("tab.untitled");
     const dirtyPrefix = store.dirtyCount > 0 ? "* " : "";
-    const envBadge = store.envMode === "virtual" ? t("env.virtualShort") : t("env.realShort");
-    document.title = `${dirtyPrefix}${docLabel} - CellCAM [${envBadge}]`;
-  }, [store.activeCcmName, store.dirtyCount, store.envMode, store.sourceName, t]);
+    document.title = store.hasProject ? `${dirtyPrefix}${docLabel} - CellCAM` : "CellCAM";
+  }, [store.activeCcmName, store.dirtyCount, store.hasProject, store.sourceName, t]);
 
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -134,14 +136,32 @@ export const App: React.FC = () => {
     [store]
   );
 
-  const handleOpenFile = useCallback(() => {
+  const handleOpenProject = useCallback(() => {
     guardDirtyAction(() => {
       if (store.desktopMode) {
-        return store.openWithDesktopDialog();
+        return store.openWithDesktopDialog("project");
+      }
+      openProjectInputRef.current?.click();
+      return undefined;
+    });
+  }, [guardDirtyAction, store]);
+
+  const handleLoadProgram = useCallback(() => {
+    guardDirtyAction(() => {
+      if (store.desktopMode) {
+        return store.openWithDesktopDialog("program");
       }
       openFileInputRef.current?.click();
       return undefined;
     });
+  }, [guardDirtyAction, store]);
+
+  const handleNewProject = useCallback(() => {
+    guardDirtyAction(() => store.closeProject());
+  }, [guardDirtyAction, store]);
+
+  const handleCloseProject = useCallback(() => {
+    guardDirtyAction(() => store.closeProject());
   }, [guardDirtyAction, store]);
 
   const handleOpenWorkpiece = useCallback(() => {
@@ -186,13 +206,22 @@ export const App: React.FC = () => {
     const canSaveTpDirect = Boolean(
       store.sourceFileId || (store.sourceMode === "server" && /\.tp$/i.test(store.sourceName))
     );
-    if (store.desktopMode) {
-      if (canSaveTpDirect && store.envMode === "real") {
-        return store.saveTp(store.sourceName, true);
+    const canSaveGcodeDirect = Boolean(store.cncEnabled && (store.sourceFileId || store.sourceName));
+    if (store.cncEnabled) {
+      if (canSaveGcodeDirect && store.sourceFileId) {
+        return store.saveGcode(store.sourceName || "program.nc", true);
       }
-      if (canSaveTpDirect && store.envMode === "virtual") {
-        setSaveDialogMode("overwrite");
-        return false;
+      if (store.gcodeProgram || store.gcodeText) {
+        return store.saveGcode(store.sourceName || "program.nc", false);
+      }
+      if (store.activeCcmFileId) {
+        return store.saveCcmProject(store.activeCcmName || "project.ccm", true, Boolean(store.workpieceBuffer), false);
+      }
+      return store.saveCcmProject(store.sourceName || "project.ccm", false, Boolean(store.workpieceBuffer), true);
+    }
+    if (store.desktopMode) {
+      if (canSaveTpDirect) {
+        return store.saveTp(store.sourceName, true);
       }
       if (store.sourceBase64) {
         return store.saveTpViaDialog();
@@ -224,8 +253,12 @@ export const App: React.FC = () => {
   }, [saveActiveInPlace, store.busy]);
 
   const handleOpenSaveAs = useCallback(() => {
-    if (!store.activeProgram || store.busy) return;
-    if (store.desktopMode && store.envMode === "real") {
+    if ((!store.activeProgram && !store.gcodeProgram) || store.busy) return;
+    if (store.cncEnabled) {
+      void store.saveGcode(store.sourceName || "program.nc", false);
+      return;
+    }
+    if (store.desktopMode) {
       void store.saveTpViaDialog();
       return;
     }
@@ -233,7 +266,7 @@ export const App: React.FC = () => {
   }, [store]);
 
   const handleOpenSaveCcm = useCallback(() => {
-    if (!store.activeProgram || store.busy) return;
+    if ((!store.activeProgram && !store.hasProject) || store.busy) return;
     if (store.desktopMode && store.activeCcmFileId && !store.workpieceBuffer) {
       void store.saveCcmProject(store.activeCcmName || "project.ccm", true, false, false);
       return;
@@ -242,7 +275,7 @@ export const App: React.FC = () => {
   }, [store]);
 
   const handleOpenSaveCcmAs = useCallback(() => {
-    if (!store.activeProgram || store.busy) return;
+    if ((!store.activeProgram && !store.hasProject) || store.busy) return;
     if (store.desktopMode && !store.workpieceBuffer) {
       const stem = (store.activeCcmName || store.sourceName || "project").replace(/\.[^.]+$/, "");
       void store.saveCcmProject(`${stem}.ccm`, false, false, true);
@@ -253,7 +286,9 @@ export const App: React.FC = () => {
 
   const handleConfirmSave = useCallback(
     async (targetName: string, overwrite: boolean) => {
-      const ok = await store.saveTp(targetName, overwrite);
+      const ok = store.cncEnabled
+        ? await store.saveGcode(targetName, overwrite)
+        : await store.saveTp(targetName, overwrite);
       if (ok) setSaveDialogMode(null);
     },
     [store]
@@ -314,7 +349,8 @@ export const App: React.FC = () => {
       const lower = e.key.toLowerCase();
       if ((e.ctrlKey || e.metaKey) && lower === "o") {
         e.preventDefault();
-        handleOpenFile();
+        if (store.hasProject) handleLoadProgram();
+        else handleOpenProject();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && lower === "w") {
@@ -373,7 +409,8 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     handleCloseTab,
-    handleOpenFile,
+    handleLoadProgram,
+    handleOpenProject,
     handleOpenSaveAs,
     handleOpenSaveCcm,
     handleQuickSave,
@@ -389,9 +426,13 @@ export const App: React.FC = () => {
     if (!file) return;
     if (/\.(stl|obj)$/i.test(file.name)) {
       void store.loadWorkpieceFile(file);
-    } else {
-      guardDirtyAction(() => store.openLocalProgramFile(file));
+      return;
     }
+    if (/\.ccm$/i.test(file.name)) {
+      guardDirtyAction(() => store.openLocalProgramFile(file));
+      return;
+    }
+    guardDirtyAction(() => store.openLocalProgramFile(file));
   };
 
   const shellStyle = {
@@ -399,11 +440,22 @@ export const App: React.FC = () => {
     "--right-panel-width": `${rightWidth}px`,
   } as React.CSSProperties;
 
+  if (!store.sessionReady) {
+    return <div className="project-start" />;
+  }
+
+  if (!store.hasProject) {
+    return <ProjectStartScreen store={store} />;
+  }
+
   return (
     <div className={`cam-shell ${resizingSide ? "is-resizing" : ""}`} style={shellStyle}>
       <TopToolbar
         store={store}
-        onOpenFile={handleOpenFile}
+        onNewProject={handleNewProject}
+        onOpenProject={handleOpenProject}
+        onLoadProgram={handleLoadProgram}
+        onCloseProject={handleCloseProject}
         onOpenWorkpiece={handleOpenWorkpiece}
         onOpenRecentFile={handleOpenRecentFile}
         onOpenWorkspaceFile={handleOpenWorkspaceFile}
@@ -416,7 +468,13 @@ export const App: React.FC = () => {
         openFileInputRef={openFileInputRef}
       />
 
-      <ProgramTreePanel store={store} />
+      {store.cncEnabled ? (
+        <CncProgramTreePanel store={store} />
+      ) : store.fanucEnabled ? (
+        <ProgramTreePanel store={store} />
+      ) : (
+        <aside className="cam-panel-left" />
+      )}
 
       <div
         className={`panel-resizer ${resizingSide === "left" ? "active" : ""}`}
@@ -448,12 +506,14 @@ export const App: React.FC = () => {
           loopPlayback={store.loopPlayback}
           playbackRate={store.playbackRate}
           projectionMode={store.projectionMode}
-          showTorch={store.showTorch}
+          showTorch={store.weldingEnabled && store.showTorch}
+          showCutter={store.cncEnabled && store.showCutter}
+          millLabels={store.cncEnabled}
           showLabels={store.showLabels}
           showGrid={store.showGrid}
-          showPushAngle={store.showPushAngle}
-          showTorchAngle={store.showTorchAngle}
-          gizmoMode={store.gizmoMode}
+          showPushAngle={store.weldingEnabled && store.showPushAngle}
+          showTorchAngle={store.weldingEnabled && store.showTorchAngle}
+          gizmoMode={store.cncEnabled && store.gizmoMode === "rotate" ? "translate" : store.gizmoMode}
           selectedPosId={store.selectedPosId}
           activeLineNumber={store.activeLineNumber}
           cameraFocusRequest={store.cameraFocusRequest}
@@ -482,7 +542,7 @@ export const App: React.FC = () => {
 
       <InspectorPanel store={store} />
 
-      <AngleTimelineChart store={store} />
+      {store.weldingEnabled && store.showAngleChart ? <AngleTimelineChart store={store} /> : null}
 
       <PlaybackBar store={store} />
 
@@ -494,8 +554,6 @@ export const App: React.FC = () => {
         sourceName={store.sourceName}
         activeCcmName={store.activeCcmName}
         activeCcmFileId={store.activeCcmFileId}
-        envMode={store.envMode}
-        toolOffset={store.toolOffset}
         virtualCount={store.virtualDatums.length}
         hasWorkpiece={Boolean(store.workpieceBuffer && store.workpieceConfig)}
         workpieceName={store.workpieceConfig?.filename ?? null}
@@ -517,6 +575,18 @@ export const App: React.FC = () => {
         onSave={() => void handleUnsavedSave()}
         onDiscard={handleUnsavedDiscard}
         onCancel={() => setPendingAction(null)}
+      />
+
+      <input
+        ref={openProjectInputRef}
+        type="file"
+        accept=".ccm,.CCM"
+        className="hidden-input"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void store.openLocalProgramFile(file);
+          e.target.value = "";
+        }}
       />
     </div>
   );

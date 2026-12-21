@@ -15,18 +15,20 @@ const GIZMO_LABEL_KEYS: Record<string, TranslationKey> = {
 
 export const StatusBar: React.FC<StatusBarProps> = ({ store }) => {
   const { t } = useI18n();
-  const isVirtual = store.envMode === "virtual";
 
   return (
     <footer className="cam-statusbar">
       <div className="status-left">
-        <span className={`status-env-badge ${isVirtual ? "virtual" : "real"}`}>
-          {isVirtual ? t("env.virtualShort") : t("env.realShort")}
-        </span>
         <span className="status-item">{store.projectionMode === "ortho" ? t("status.ortho") : t("status.persp")}</span>
         <span className="status-item">{t(GIZMO_LABEL_KEYS[store.gizmoMode] ?? "status.gizmoOff")}</span>
         <span className="status-item mono">
-          {store.selectedPosId ? `P[${store.selectedPosId}]` : "-"}
+          {store.cncEnabled
+            ? store.activeLineNumber
+              ? `N${store.activeLineNumber}`
+              : "-"
+            : store.selectedPosId
+              ? `P[${store.selectedPosId}]`
+              : "-"}
         </span>
       </div>
 
@@ -36,7 +38,9 @@ export const StatusBar: React.FC<StatusBarProps> = ({ store }) => {
 
       <div className="status-right">
         <span className="status-item mono">
-          {t("status.weldDist", { val: store.analysis.weldLengthMm.toFixed(1) })}
+          {store.cncEnabled
+            ? t("status.pathDist", { val: store.analysis.totalLengthMm.toFixed(1) })
+            : t("status.weldDist", { val: store.analysis.weldLengthMm.toFixed(1) })}
         </span>
         <span className="status-item mono">
           {store.analysis.totalDurationSec.toFixed(1)} {t("unit.sec")}

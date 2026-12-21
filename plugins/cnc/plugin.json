@@ -1,0 +1,14 @@
+{
+  "id": "cnc",
+  "name": "CNC",
+  "version": "1.0.0",
+  "description": "ISO 3-axis mill plugin: G-code programs and a generic mill machine.",
+  "entries": [
+    { "name": "import-gcode", "kind": "importer", "extensions": ["nc", "gcode", "tap", "cnc", "ngc"], "effect": "open" },
+    { "name": "export-gcode", "kind": "exporter", "extensions": ["nc", "gcode", "tap", "cnc", "ngc"], "effect": "read" }
+  ],
+  "uiSlots": [
+    { "kind": "panel", "name": "program-tree" },
+    { "kind": "inspector", "name": "edit" }
+  ]
+}

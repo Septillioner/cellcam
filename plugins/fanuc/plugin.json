@@ -1,0 +1,16 @@
+{
+  "id": "fanuc",
+  "name": "FANUC",
+  "version": "1.0.0",
+  "description": "FANUC controller plugin: TP/LS programs, WPR poses, Arc Mate machine definition.",
+  "entries": [
+    { "name": "import-tp", "kind": "importer", "extensions": ["tp"], "effect": "open" },
+    { "name": "import-ls", "kind": "importer", "extensions": ["ls"], "effect": "open" },
+    { "name": "export-tp", "kind": "exporter", "extensions": ["tp"], "effect": "read" },
+    { "name": "export-ls", "kind": "exporter", "extensions": ["ls"], "effect": "read" }
+  ],
+  "uiSlots": [
+    { "kind": "panel", "name": "program-tree" },
+    { "kind": "inspector", "name": "edit" }
+  ]
+}

@@ -93,6 +93,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ store }) => {
       </div>
 
       <div className="inspector-tabs">
+        {(store.fanucEnabled || store.cncEnabled) && (
         <button
           type="button"
           className={`tab-btn ${store.inspectorTab === "edit" ? "active" : ""}`}
@@ -101,6 +102,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ store }) => {
           <Sliders size={11} />
           <span>{t("tab.edit")}</span>
         </button>
+        )}
+        {store.weldingEnabled && (
         <button
           type="button"
           className={`tab-btn ${store.inspectorTab === "datum" ? "active" : ""}`}
@@ -109,6 +112,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ store }) => {
           <Compass size={11} />
           <span>{t("tab.datum")}</span>
         </button>
+        )}
         <button
           type="button"
           className={`tab-btn ${store.inspectorTab === "workpiece" ? "active" : ""}`}
@@ -117,6 +121,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ store }) => {
           <Box size={11} />
           <span>{t("tab.workpiece")}</span>
         </button>
+        {store.weldingEnabled && (
         <button
           type="button"
           className={`tab-btn ${store.inspectorTab === "analysis" ? "active" : ""}`}
@@ -125,6 +130,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ store }) => {
           <Activity size={11} />
           <span>{t("tab.analysis")}</span>
         </button>
+        )}
+        {store.weldingEnabled && (
         <button
           type="button"
           className={`tab-btn ${store.inspectorTab === "tool" ? "active" : ""}`}
@@ -133,10 +140,85 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ store }) => {
           <Wrench size={11} />
           <span>{t("tab.tool")}</span>
         </button>
+        )}
       </div>
 
       <div className="inspector-body">
-        {store.inspectorTab === "edit" && (
+        {store.cncEnabled && store.inspectorTab === "edit" && (
+          <>
+            <section className="prop-section">
+              <div className="prop-section-header">
+                <span>{t("edit.lineTitle", { num: store.activeLineNumber })}</span>
+                <span className="mono-muted">{store.gcodeProgram?.lines.find((line) => line.lineNumber === store.activeLineNumber)?.kind ?? "-"}</span>
+              </div>
+              <div className="prop-grid">
+                <div className="prop-row">
+                  <span className="prop-label">{t("edit.gcodeText")}</span>
+                  <div className="prop-input-wrap">
+                    <input
+                      type="text"
+                      value={store.gcodeProgram?.lines.find((line) => line.lineNumber === store.activeLineNumber)?.text ?? ""}
+                      onChange={(e) => store.updateLine(store.activeLineNumber, { text: e.target.value })}
+                    />
+                  </div>
+                </div>
+              </div>
+            </section>
+            {(() => {
+              const line = store.gcodeProgram?.lines.find((item) => item.lineNumber === store.activeLineNumber);
+              const motion = line?.motion;
+              if (!motion) {
+                return <div className="prop-empty">{t("edit.noMotion")}</div>;
+              }
+              return (
+                <section className="prop-section">
+                  <div className="prop-section-header">
+                    <span>{motion.code}</span>
+                    <span className="mono-muted">{t("edit.feed")}</span>
+                  </div>
+                  <div className="prop-grid">
+                    {(["x", "y", "z"] as const).map((axis) => (
+                      <div key={axis} className="prop-row">
+                        <span className="prop-label">{axis.toUpperCase()}</span>
+                        <div className="prop-input-wrap">
+                          <input
+                            type="number"
+                            step={0.1}
+                            value={Number(motion[axis].toFixed(3))}
+                            onChange={(e) => {
+                              const value = parseFloat(e.target.value);
+                              if (Number.isFinite(value)) store.updateGcodePose(line.lineNumber, { [axis]: value });
+                            }}
+                          />
+                          <span className="prop-unit">mm</span>
+                        </div>
+                      </div>
+                    ))}
+                    <div className="prop-row">
+                      <span className="prop-label">{t("edit.feed")}</span>
+                      <div className="prop-input-wrap">
+                        <input
+                          type="number"
+                          min={0}
+                          step={1}
+                          disabled={motion.code === "G0"}
+                          value={Number(motion.feedMmPerMin.toFixed(1))}
+                          onChange={(e) => {
+                            const value = parseFloat(e.target.value);
+                            if (Number.isFinite(value)) store.updateGcodePose(line.lineNumber, { feed: Math.max(0, value) });
+                          }}
+                        />
+                        <span className="prop-unit">mm/min</span>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              );
+            })()}
+          </>
+        )}
+
+        {store.fanucEnabled && store.inspectorTab === "edit" && (
           <>
             <section className="prop-section">
               <div className="prop-section-header">
@@ -1181,15 +1263,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ store }) => {
                 </label>
               </div>
 
-              <div className="prop-actions">
-                <button
-                  type="button"
-                  className={`prop-btn ${store.envMode === "real" ? "primary" : ""}`}
-                  onClick={() => store.switchEnvironment(store.envMode === "virtual" ? "real" : "virtual")}
-                >
-                  {store.envMode === "virtual" ? t("tool.switchToReal") : t("tool.switchToVirtual")}
-                </button>
-              </div>
             </section>
           </>
         )}

@@ -2,7 +2,6 @@
 setlocal
 set "ROOT=%~dp0"
 set "FRONTEND_DIR=%ROOT%frontend"
-set "SERVER_PY=%ROOT%backend\server.py"
 
 if not exist "%FRONTEND_DIR%\dist\index.html" (
   if not exist "%FRONTEND_DIR%\node_modules" (
@@ -25,7 +24,7 @@ if not exist "%FRONTEND_DIR%\dist\index.html" (
   popd
 )
 
-python -u "%SERVER_PY%" --open-browser %*
+cargo run -p cellcam-host -- --open-browser %*
 if errorlevel 1 (
   echo CellCAM stopped with error code %errorlevel%.
   pause

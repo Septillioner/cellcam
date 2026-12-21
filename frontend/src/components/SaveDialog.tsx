@@ -1,8 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
-import { hasNonZeroOffset } from "../core/kinematics";
 import { useI18n } from "../i18n/I18nContext";
-import type { EnvMode, ToolOffset } from "../types/fanuc";
 
 export type SaveDialogMode = "overwrite" | "saveAs" | "saveCcm" | null;
 
@@ -12,8 +10,6 @@ interface SaveDialogProps {
   sourceName: string;
   activeCcmName: string | null;
   activeCcmFileId: string | null;
-  envMode: EnvMode;
-  toolOffset: ToolOffset;
   virtualCount: number;
   hasWorkpiece: boolean;
   workpieceName: string | null;
@@ -39,8 +35,6 @@ export const SaveDialog: React.FC<SaveDialogProps> = ({
   sourceName,
   activeCcmName,
   activeCcmFileId,
-  envMode,
-  toolOffset,
   virtualCount,
   hasWorkpiece,
   workpieceName,
@@ -98,21 +92,14 @@ export const SaveDialog: React.FC<SaveDialogProps> = ({
 
   if (!mode) return null;
 
-  const isVirtual = envMode === "virtual";
-  const showOffset = isVirtual && hasNonZeroOffset(toolOffset);
-
   let title = t("save.titleSaveAs");
   let confirmLabel = t("save.btnSave");
   if (mode === "overwrite") {
-    title = isVirtual ? t("save.titleRealOverwrite") : t("save.titleOverwrite");
-    confirmLabel = isVirtual ? t("save.btnRealWrite") : t("save.btnSave");
+    title = t("save.titleOverwrite");
+    confirmLabel = t("save.btnSave");
   } else if (mode === "saveAs") {
-    title = isVirtual ? t("save.titleRealCompile") : t("save.titleSaveAs");
-    confirmLabel = desktopMode
-      ? t("save.btnCcmBrowse")
-      : isVirtual
-        ? t("save.btnRealCompile")
-        : t("save.btnSave");
+    title = t("save.titleSaveAs");
+    confirmLabel = desktopMode ? t("save.btnCcmBrowse") : t("save.btnSave");
   } else if (mode === "saveCcm") {
     title = t("save.titleCcm");
     confirmLabel = desktopMode
@@ -162,33 +149,10 @@ export const SaveDialog: React.FC<SaveDialogProps> = ({
                 <span className="modal-val mono">{sourceName || "-"}</span>
               </div>
 
-              <div className="prop-row">
-                <span className="prop-label">{t("save.env")}</span>
-                <span className={`modal-env ${isVirtual ? "virtual" : "real"}`}>
-                  {mode === "saveCcm"
-                    ? isVirtual
-                      ? t("env.virtualShort")
-                      : t("env.realShort")
-                    : isVirtual
-                      ? t("save.envVirtualCompile")
-                      : t("env.realShort")}
-                </span>
-              </div>
-
               {mode === "saveCcm" && (
                 <div className="prop-row">
                   <span className="prop-label">{t("save.virtualObjects")}</span>
                   <span className="modal-val mono">{t("save.countUnit", { count: virtualCount })}</span>
-                </div>
-              )}
-
-              {mode !== "saveCcm" && showOffset && (
-                <div className="prop-row">
-                  <span className="prop-label">{t("save.toolOffset")}</span>
-                  <span className="modal-val mono">
-                    {toolOffset.frame === "tool" ? "Tool" : "User"} | dX:{toolOffset.dx} dY:{toolOffset.dy} dZ:
-                    {toolOffset.dz} dW:{toolOffset.dw} dP:{toolOffset.dp} dR:{toolOffset.dr}
-                  </span>
                 </div>
               )}
 

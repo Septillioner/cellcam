@@ -9,14 +9,17 @@ tool_profiles.json
 # Local runtime data directory
 data/
 
-# Python & PyInstaller
+# Rust
+/target/
+/dist/
+
+# Python leftovers
 __pycache__/
 *.py[cod]
 *.pyo
 .venv/
 venv/
 /build/
-/dist/
 *.spec
 
 # Node / Frontend build

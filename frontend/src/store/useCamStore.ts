@@ -1,15 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { DEFAULT_TOOL_OFFSET, DEFAULT_WORKPIECE_TRANSFORM, DATUM_CONSTANTS, SIM_CONSTANTS } from "../config/constants";
+import { DEFAULT_TOOL_OFFSET, DEFAULT_WORKPIECE_TRANSFORM } from "../config/constants";
 import { analyzeProgram } from "../core/analyzer";
 import { hasNonZeroOffset, transformPoseWithOffset } from "../core/kinematics";
-import { exportProgramToLs, formatMotionLineText, parseLsText } from "../core/lsExporter";
+import { exportProgramToLs } from "../core/lsExporter";
+import { trajectoryFromInspect } from "../core/inspectTrajectory";
 import { buildTrajectory, evaluateAtTime, getWeldPointIdSet } from "../core/trajectory";
-import {
-  computeTorchAnglesForDatum,
-  evaluateWeldDatum,
-  extractAutoWeldDatums,
-  type TorchOrientationParams,
-} from "../core/weldGeometry";
+import { executeCommand, inspectSession, type MachineDefinition, type SessionInspect } from "../engine/client";
+import { fileExtension, isGcodeProgramName, isTextProgramName, viewFromInspect } from "../host/inspectView";
+import type { GcodeProgram } from "../../../plugins/cnc/ui";
 import { useI18n } from "../i18n/I18nContext";
 import {
   clearRecentFilesOnServer,
@@ -25,7 +23,6 @@ import {
   openProgramWithDialog,
   openRecentFileOnServer,
   openWorkpieceWithDialog,
-  parseTpBytesOnServer,
   saveCcmOnServer,
   saveCcmWithDialog,
   saveToolProfileOnServer,
@@ -37,7 +34,6 @@ import type {
   CameraPresetKey,
   CameraStepDir,
   CcmProjectFile,
-  EnvMode,
   GizmoMode,
   InspectorTab,
   OpenDocumentTab,
@@ -55,6 +51,24 @@ import type {
   WorkpieceConfig,
   WorkspaceFileItem,
 } from "../types/fanuc";
+import type { TorchOrientationParams } from "../core/weldGeometry";
+
+const EMPTY_PROGRAM: TpProgram = {
+  header: {
+    name: "",
+    owner: "",
+    comment: "",
+    progSize: 0,
+    created: "",
+    modified: "",
+    lineCount: 0,
+    memorySize: 0,
+    groupMask: 1,
+  },
+  lines: [],
+  positions: {},
+  warnings: [],
+};
 
 function cloneProgram(prog: TpProgram): TpProgram {
   return JSON.parse(JSON.stringify(prog)) as TpProgram;
@@ -78,25 +92,6 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
   return bytes.buffer;
 }
 
-function renumberLines(lines: TpLine[]): TpLine[] {
-  return lines.map((line, idx) => ({ ...line, lineNumber: idx + 1 }));
-}
-
-function nextFreePosId(prog: TpProgram): number {
-  const ids = Object.keys(prog.positions).map((k) => Number(k));
-  return ids.length > 0 ? Math.max(...ids) + 1 : 1;
-}
-
-function firstCartesianPosId(prog: TpProgram): number {
-  const ids = Object.keys(prog.positions)
-    .map((k) => Number(k))
-    .sort((a, b) => a - b);
-  for (const id of ids) {
-    if (prog.positions[String(id)]?.kind === "cartesian") return id;
-  }
-  return 1;
-}
-
 function resolveScopePointIds(
   prog: TpProgram | null,
   scope: ToolScope,
@@ -115,24 +110,6 @@ function resolveScopePointIds(
   return selected;
 }
 
-function deriveVirtualProgram(
-  realProg: TpProgram,
-  offset: ToolOffset,
-  scope: ToolScope,
-  customIds: Record<number, boolean>
-): TpProgram {
-  const virt = cloneProgram(realProg);
-  if (!hasNonZeroOffset(offset)) return virt;
-  const selected = resolveScopePointIds(realProg, scope, customIds);
-  for (const key of Object.keys(virt.positions)) {
-    const pos = virt.positions[key];
-    if (!pos || pos.kind !== "cartesian" || !selected.has(pos.id)) continue;
-    const clean = transformPoseWithOffset(pos, offset, offset.frame, -1);
-    Object.assign(pos, clean);
-  }
-  return virt;
-}
-
 export type NewLineKind = "motion" | "remark" | "call" | "wait" | "blank";
 
 export function useCamStore() {
@@ -142,6 +119,18 @@ export function useCamStore() {
   const [recentFiles, setRecentFiles] = useState<RecentFileItem[]>([]);
   const [openTabs, setOpenTabs] = useState<OpenDocumentTab[]>([]);
   const [activeTabKey, setActiveTabKey] = useState<string>("");
+  const [machines, setMachines] = useState<MachineDefinition[]>([]);
+  const [enabledPlugins, setEnabledPlugins] = useState<Record<string, boolean>>({});
+  const [machineId, setMachineId] = useState<string | null>(null);
+  const [hasProject, setHasProject] = useState<boolean>(false);
+  const [sessionReady, setSessionReady] = useState<boolean>(false);
+  const [openFormats, setOpenFormats] = useState<string[]>(["ccm"]);
+  const [fanucEnabled, setFanucEnabled] = useState<boolean>(true);
+  const [cncEnabled, setCncEnabled] = useState<boolean>(false);
+  const [weldingEnabled, setWeldingEnabled] = useState<boolean>(true);
+  const [gcodeProgram, setGcodeProgram] = useState<GcodeProgram | null>(null);
+  const [gcodeText, setGcodeText] = useState<string | null>(null);
+  const [inspectTrajectory, setInspectTrajectory] = useState<unknown>(null);
 
   const [sourceMode, setSourceMode] = useState<"server" | "local">("server");
   const [sourceName, setSourceName] = useState<string>("");
@@ -149,13 +138,7 @@ export function useCamStore() {
   const [sourceBase64, setSourceBase64] = useState<string | null>(null);
   const [activeFolder, setActiveFolder] = useState<string>("");
 
-  const [originalReal, setOriginalReal] = useState<TpProgram | null>(null);
   const [realProgram, setRealProgram] = useState<TpProgram | null>(null);
-  const [virtualProgram, setVirtualProgram] = useState<TpProgram | null>(null);
-  const [envMode, setEnvMode] = useState<EnvMode>("real");
-
-  const [realHistory, setRealHistory] = useState<{ past: TpProgram[]; future: TpProgram[] }>({ past: [], future: [] });
-  const [virtHistory, setVirtHistory] = useState<{ past: TpProgram[]; future: TpProgram[] }>({ past: [], future: [] });
 
   const [toolProfiles, setToolProfiles] = useState<ToolProfile[]>([]);
   const [selectedProfileId, setSelectedProfileId] = useState<string>("");
@@ -169,6 +152,7 @@ export function useCamStore() {
   const [gizmoMode, setGizmoMode] = useState<GizmoMode>("off");
   const [projectionMode, setProjectionMode] = useState<ProjectionMode>("ortho");
   const [showTorch, setShowTorch] = useState<boolean>(true);
+  const [showCutter, setShowCutter] = useState<boolean>(true);
   const [showShadow, setShowShadow] = useState<boolean>(true);
   const [showLabels, setShowLabels] = useState<boolean>(true);
   const [showGrid, setShowGrid] = useState<boolean>(true);
@@ -180,6 +164,7 @@ export function useCamStore() {
   const [activeCcmName, setActiveCcmName] = useState<string | null>(null);
   const [activeCcmFileId, setActiveCcmFileId] = useState<string | null>(null);
   const [virtualDatums, setVirtualDatums] = useState<VirtualWeldDatum[]>([]);
+  const [evaluatedDatums, setEvaluatedDatums] = useState<ReturnType<typeof viewFromInspect>["evaluatedDatums"]>([]);
   const [selectedDatumId, setSelectedDatumId] = useState<string | null>(null);
 
   const [playing, setPlaying] = useState<boolean>(false);
@@ -187,6 +172,9 @@ export function useCamStore() {
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [seekSeq, setSeekSeq] = useState<number>(0);
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+  const [dirtyCount, setDirtyCount] = useState(0);
 
   const [cameraFocusRequest, setCameraFocusRequest] = useState<{
     mode: "all" | "weld" | "preset" | "step" | "plane";
@@ -200,37 +188,29 @@ export function useCamStore() {
 
   const [workpieceConfig, setWorkpieceConfig] = useState<WorkpieceConfig | null>(null);
   const [workpieceBuffer, setWorkpieceBuffer] = useState<ArrayBuffer | null>(null);
-
   const [statusMessage, setStatusMessage] = useState<{ text: string; isError: boolean }>({ text: "", isError: false });
   const [busy, setBusy] = useState<boolean>(false);
 
-  const activeProgram = envMode === "virtual" ? virtualProgram : realProgram;
-  const activeHistory = envMode === "virtual" ? virtHistory : realHistory;
-  const setActiveProgram = envMode === "virtual" ? setVirtualProgram : setRealProgram;
-  const setActiveHistory = envMode === "virtual" ? setVirtHistory : setRealHistory;
+  const activeProgram = realProgram;
 
-  const trajectory = useMemo(
-    () => (activeProgram ? buildTrajectory(activeProgram) : buildTrajectory({ header: { name: "", owner: "", comment: "", progSize: 0, created: "", modified: "", lineCount: 0, memorySize: 0, groupMask: 1 }, lines: [], positions: {}, warnings: [] })),
-    [activeProgram]
-  );
+  const trajectory = useMemo(() => {
+    if (cncEnabled) {
+      return trajectoryFromInspect(inspectTrajectory, activeProgram) ?? buildTrajectory(activeProgram ?? EMPTY_PROGRAM);
+    }
+    return buildTrajectory(activeProgram ?? EMPTY_PROGRAM);
+  }, [activeProgram, cncEnabled, inspectTrajectory]);
 
   const analysis = useMemo(() => analyzeProgram(activeProgram, trajectory, lang), [activeProgram, trajectory, lang]);
-
-  const evaluatedDatums = useMemo(
-    () => virtualDatums.map((d) => evaluateWeldDatum(d, activeProgram)),
-    [virtualDatums, activeProgram]
-  );
 
   const shadowPoints = useMemo(() => {
     if (!showShadow || !activeProgram || !hasNonZeroOffset(toolOffset)) return null;
     const selected = resolveScopePointIds(activeProgram, toolScope, customToolPointIds);
-    const dir: 1 | -1 = envMode === "virtual" ? 1 : -1;
     const mapped: Record<string, TpCartesianPosition> = {};
     for (const key of Object.keys(activeProgram.positions)) {
       const pos = activeProgram.positions[key];
       if (!pos || pos.kind !== "cartesian") continue;
       if (selected.has(pos.id)) {
-        mapped[key] = { ...pos, ...transformPoseWithOffset(pos, toolOffset, toolOffset.frame, dir) };
+        mapped[key] = { ...pos, ...transformPoseWithOffset(pos, toolOffset, toolOffset.frame, -1) };
       } else {
         mapped[key] = pos;
       }
@@ -245,148 +225,80 @@ export function useCamStore() {
       trajectory: buildTrajectory(shadowProg),
       selectedIds: selected,
       positions: mapped,
-      isRealShadow: envMode === "virtual",
+      isRealShadow: false,
     };
-  }, [showShadow, activeProgram, toolOffset, toolScope, customToolPointIds, envMode]);
+  }, [showShadow, activeProgram, toolOffset, toolScope, customToolPointIds]);
 
-  const dragUndoPushedRef = useRef<boolean>(false);
-
-  const initializeProgramState = useCallback(
-    (prog: TpProgram, fileName: string, mode: "server" | "local", b64: string | null, keepEnv: boolean) => {
-      const cleanReal = cloneProgram(prog);
-      const weldSet = getWeldPointIdSet(cleanReal);
-      const initCustom: Record<number, boolean> = {};
-      for (const key of Object.keys(cleanReal.positions)) {
-        const pos = cleanReal.positions[key];
-        if (pos?.kind === "cartesian") initCustom[pos.id] = weldSet.has(pos.id);
-      }
-      setOriginalReal(cloneProgram(cleanReal));
-      setRealProgram(cleanReal);
-      setCustomToolPointIds(initCustom);
-      setRealHistory({ past: [], future: [] });
-      setVirtHistory({ past: [], future: [] });
-      setSourceMode(mode);
-      setSourceName(fileName);
-      setSourceBase64(b64);
-
-      if (keepEnv && envMode === "virtual") {
-        setVirtualProgram(deriveVirtualProgram(cleanReal, toolOffset, toolScope, initCustom));
-      } else {
-        setVirtualProgram(null);
-        if (!keepEnv) {
-          setEnvMode("real");
-          setActiveCcmName(null);
-          setActiveCcmFileId(null);
-          const autos = extractAutoWeldDatums(cleanReal, t("datum.autoPrefix"));
-          setVirtualDatums(autos);
-          setSelectedDatumId(autos[0]?.id ?? null);
-        }
-      }
-
-      const firstLine = cleanReal.lines[0]?.lineNumber ?? 1;
-      const firstMotion = cleanReal.lines.find((l) => l.kind === "motion" && l.posType === "P" && l.posIndex);
+  const applyInspect = useCallback((inspect: SessionInspect, keepSelection = true) => {
+    const view = viewFromInspect(inspect);
+    setMachines(view.machines);
+    setEnabledPlugins(view.enabledPlugins);
+    setFanucEnabled(view.fanucEnabled);
+    setCncEnabled(view.cncEnabled);
+    setWeldingEnabled(view.weldingEnabled);
+    setGcodeProgram(view.gcodeProgram);
+    setGcodeText(view.gcodeText);
+    setInspectTrajectory(view.trajectory);
+    setMachineId(view.machineId);
+    setHasProject(view.hasProject);
+    setOpenFormats(view.openFormats);
+    setRealProgram(view.realProgram);
+    setSourceName(view.sourceName);
+    setSourceBase64(view.sourceBase64);
+    setSourceFileId(view.fileId);
+    setToolOffsetState(view.toolOffset);
+    setToolScopeState(view.toolScope);
+    setCustomToolPointIds(view.customToolPointIds);
+    setSelectedProfileId(view.selectedProfileId);
+    setVirtualDatums(view.virtualDatums);
+    setEvaluatedDatums(view.evaluatedDatums);
+    setCanUndo(view.canUndo);
+    setCanRedo(view.canRedo);
+    setDirtyCount(view.dirtyCount);
+    if (!keepSelection) {
+      setSelectedDatumId(view.selectedDatumId);
+      const firstLine = view.activeProgram?.lines[0]?.lineNumber ?? 1;
+      const firstMotion = view.activeProgram?.lines.find((l) => l.kind === "motion" && l.posType === "P" && l.posIndex);
       setActiveLineNumber(firstLine);
-      setSelectedPosId(firstMotion?.posIndex ?? firstCartesianPosId(cleanReal));
-      setCurrentTime(0);
-      setPlaying(false);
-      setSeekSeq((s) => s + 1);
-      if (!keepEnv) {
-        setCameraFocusRequest((prev) => ({ mode: "all", seq: prev.seq + 1 }));
-      }
-    },
-    [envMode, t, toolOffset, toolScope]
-  );
-
-  const applyCcmProject = useCallback(
-    (project: CcmProjectFile, ccmFilename: string, knownFiles?: WorkspaceFileItem[]) => {
-      const cleanReal = cloneProgram(project.program.realProgram);
-      const weldSet = getWeldPointIdSet(cleanReal);
-      const initCustom: Record<number, boolean> = {};
-      for (const key of Object.keys(cleanReal.positions)) {
-        const pos = cleanReal.positions[key];
-        if (pos?.kind === "cartesian") {
-          const savedVal = project.tool.customPointIds?.[pos.id];
-          initCustom[pos.id] = savedVal !== undefined ? Boolean(savedVal) : weldSet.has(pos.id);
-        }
-      }
-
-      const nextOffset = project.tool.offset ?? DEFAULT_TOOL_OFFSET;
-      const nextScope = project.tool.scope ?? "weld";
-      const nextEnv: EnvMode = project.program.envMode === "virtual" ? "virtual" : "real";
-
-      const serverFiles = knownFiles ?? workspaceFiles;
-      const hasServerSrc =
-        project.source.format === "tp" && serverFiles.some((f) => f.name === project.source.filename);
-
-      setOriginalReal(cloneProgram(cleanReal));
-      setRealProgram(cleanReal);
-      setSourceMode(hasServerSrc ? "server" : "local");
-      setSourceName(project.source.filename);
-      setSourceBase64(project.source.tpBase64 ?? null);
-      setActiveCcmName(ccmFilename);
-
-      setSelectedProfileId(project.tool.selectedProfileId ?? "");
-      setToolOffsetState(nextOffset);
-      setToolScopeState(nextScope);
-      setCustomToolPointIds(initCustom);
-      setRealHistory({ past: [], future: [] });
-      setVirtHistory({ past: [], future: [] });
-
-      if (nextEnv === "virtual") {
-        setVirtualProgram(deriveVirtualProgram(cleanReal, nextOffset, nextScope, initCustom));
-        setEnvMode("virtual");
-      } else {
-        setVirtualProgram(null);
-        setEnvMode("real");
-      }
-
-      const datums =
-        Array.isArray(project.virtualObjects) && project.virtualObjects.length > 0
-          ? project.virtualObjects
-          : extractAutoWeldDatums(cleanReal);
-      setVirtualDatums(datums);
-      setSelectedDatumId(datums[0]?.id ?? null);
-
-      setWorkpieceConfig(project.workpiece?.config ?? null);
-      setWorkpieceBuffer(
-        project.workpiece?.embeddedBase64 ? base64ToArrayBuffer(project.workpiece.embeddedBase64) : null
-      );
-
-      if (project.viewport) {
-        setProjectionMode(project.viewport.projectionMode ?? "ortho");
-        setShowTorch(project.viewport.showTorch ?? true);
-        setShowLabels(project.viewport.showLabels ?? true);
-        setShowGrid(project.viewport.showGrid ?? true);
-        setShowShadow(project.viewport.showShadow ?? true);
-        setShowVirtualObjects(project.viewport.showVirtualObjects ?? true);
-        setShowPushAngle(project.viewport.showPushAngle ?? true);
-        setShowTorchAngle(project.viewport.showTorchAngle ?? true);
-        setShowAngleChart(project.viewport.showAngleChart ?? true);
-        setPlaybackRate(project.viewport.playbackRate ?? 1);
-        setLoopPlayback(project.viewport.loopPlayback ?? false);
-      }
-
-      const firstLine = cleanReal.lines[0]?.lineNumber ?? 1;
-      const firstMotion = cleanReal.lines.find((l) => l.kind === "motion" && l.posType === "P" && l.posIndex);
-      setActiveLineNumber(firstLine);
-      setSelectedPosId(firstMotion?.posIndex ?? firstCartesianPosId(cleanReal));
+      setSelectedPosId(firstMotion?.posIndex ?? null);
       setCurrentTime(0);
       setPlaying(false);
       setSeekSeq((s) => s + 1);
       setCameraFocusRequest((prev) => ({ mode: "all", seq: prev.seq + 1 }));
+    } else if (view.selectedDatumId && !selectedDatumId) {
+      setSelectedDatumId(view.selectedDatumId);
+    }
+  }, [selectedDatumId]);
+
+  const refreshInspect = useCallback(
+    async (keepSelection = true) => {
+      const inspect = await inspectSession();
+      applyInspect(inspect, keepSelection);
+      return inspect;
     },
-    [workspaceFiles]
+    [applyInspect]
+  );
+
+  const runCommand = useCallback(
+    async (command: string, params: Record<string, unknown> = {}, keepSelection = true) => {
+      const res = await executeCommand(command, params);
+      if (res.inspect) applyInspect(res.inspect, keepSelection);
+      else await refreshInspect(keepSelection);
+      return res;
+    },
+    [applyInspect, refreshInspect]
   );
 
   const upsertOpenTab = useCallback((tab: OpenDocumentTab) => {
     setOpenTabs((prev) => {
-      const idx = prev.findIndex((item) => item.key === tab.key);
+      const withoutPlaceholder = prev.filter((item) => item.key !== "project:new" || item.key === tab.key);
+      const idx = withoutPlaceholder.findIndex((item) => item.key === tab.key);
       if (idx >= 0) {
-        const next = [...prev];
+        const next = [...withoutPlaceholder];
         next[idx] = tab;
         return next;
       }
-      return [...prev, tab];
+      return [...withoutPlaceholder, tab];
     });
     setActiveTabKey(tab.key);
   }, []);
@@ -409,31 +321,22 @@ export function useCamStore() {
     async (
       res: LoadedProgramResponse,
       origin: "desktop" | "workspace" | "local",
-      knownFiles?: WorkspaceFileItem[],
+      _knownFiles?: WorkspaceFileItem[],
       recentId?: string
     ) => {
       const fileId = res.fileId ?? null;
       const folder = res.folder ?? "";
       setActiveFolder(folder);
-
-      if (res.format === "ccm" && res.project) {
-        applyCcmProject(res.project, res.filename, knownFiles);
-        setSourceFileId(null);
+      setSourceMode(fileId || origin === "workspace" ? "server" : "local");
+      if (res.format === "ccm") {
+        setActiveCcmName(res.filename);
         setActiveCcmFileId(fileId);
       } else {
-        const prog = res.format === "ls" ? parseLsText(res.text || "") : res.program!;
-        const mode: "server" | "local" = fileId || origin === "workspace" ? "server" : "local";
-        initializeProgramState(prog, res.filename, mode, res.rawBase64 ?? null, false);
-        setSourceFileId(fileId);
+        setActiveCcmName(null);
         setActiveCcmFileId(null);
       }
-
-      const key = fileId
-        ? `fid:${fileId}`
-        : origin === "workspace"
-          ? `ws:${res.filename}`
-          : `local:${res.filename}`;
-
+      await refreshInspect(false);
+      const key = fileId ? `fid:${fileId}` : origin === "workspace" ? `ws:${res.filename}` : `local:${res.filename}`;
       upsertOpenTab({
         key,
         name: res.filename,
@@ -443,7 +346,6 @@ export function useCamStore() {
         fileId: fileId ?? undefined,
         recentId,
       });
-
       if (origin !== "local") {
         try {
           const recent = await listRecentFiles();
@@ -453,12 +355,11 @@ export function useCamStore() {
         }
       }
     },
-    [applyCcmProject, initializeProgramState, upsertOpenTab]
+    [refreshInspect, upsertOpenTab]
   );
 
-  const didInitRef = useRef<boolean>(false);
-  const applyLoadedRef = useRef(applyLoadedResponse);
-  applyLoadedRef.current = applyLoadedResponse;
+  const applyInspectRef = useRef(applyInspect);
+  applyInspectRef.current = applyInspect;
 
   const openWorkspaceFile = useCallback(
     async (name: string) => {
@@ -476,19 +377,22 @@ export function useCamStore() {
     [applyLoadedResponse]
   );
 
-  const openWithDesktopDialog = useCallback(async () => {
-    setBusy(true);
-    setStatusMessage({ text: "", isError: false });
-    try {
-      const res = await openProgramWithDialog(activeCcmFileId ?? sourceFileId);
-      if (res.cancelled) return;
-      await applyLoadedResponse(res, "desktop");
-    } catch (err) {
-      setStatusMessage({ text: (err as Error).message, isError: true });
-    } finally {
-      setBusy(false);
-    }
-  }, [activeCcmFileId, applyLoadedResponse, sourceFileId]);
+  const openWithDesktopDialog = useCallback(
+    async (kind: "project" | "program") => {
+      setBusy(true);
+      setStatusMessage({ text: "", isError: false });
+      try {
+        const res = await openProgramWithDialog(activeCcmFileId ?? sourceFileId, kind);
+        if (res.cancelled) return;
+        await applyLoadedResponse(res, "desktop");
+      } catch (err) {
+        setStatusMessage({ text: (err as Error).message, isError: true });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [activeCcmFileId, applyLoadedResponse, sourceFileId]
+  );
 
   const openRecentFile = useCallback(
     async (recentId: string) => {
@@ -522,22 +426,22 @@ export function useCamStore() {
       try {
         if (/\.ccm$/i.test(file.name)) {
           const text = await file.text();
-          const parsed = JSON.parse(text) as CcmProjectFile;
-          if (parsed.format !== "cellcam-project" || parsed.version !== 1 || !parsed.program?.realProgram) {
-            throw new Error(t("msg.invalidCcm"));
-          }
+          const parsed = JSON.parse(text) as CcmProjectFile & { version: number };
+          if (parsed.format !== "cellcam-project") throw new Error(t("msg.invalidCcm"));
+          await executeCommand("file.open", { filename: file.name, project: parsed });
           await applyLoadedResponse({ filename: file.name, format: "ccm", project: parsed }, "local");
-        } else if (/\.ls$/i.test(file.name)) {
+          return;
+        }
+        if (!hasProject) throw new Error(t("msg.needProject"));
+        if (isTextProgramName(file.name)) {
           const text = await file.text();
-          await applyLoadedResponse({ filename: file.name, format: "ls", text }, "local");
+          await executeCommand("file.open", { filename: file.name, text });
+          await applyLoadedResponse({ filename: file.name, format: fileExtension(file.name), text }, "local");
         } else {
           const buf = await file.arrayBuffer();
           const b64 = bytesToBase64(new Uint8Array(buf));
-          const prog = await parseTpBytesOnServer(file.name, b64);
-          await applyLoadedResponse(
-            { filename: file.name, format: "tp", program: prog, rawBase64: b64 },
-            "local"
-          );
+          await executeCommand("file.open", { filename: file.name, base64: b64 });
+          await applyLoadedResponse({ filename: file.name, format: "tp", rawBase64: b64 }, "local");
         }
       } catch (err) {
         setStatusMessage({ text: (err as Error).message, isError: true });
@@ -545,8 +449,72 @@ export function useCamStore() {
         setBusy(false);
       }
     },
-    [applyLoadedResponse, t]
+    [applyLoadedResponse, hasProject, t]
   );
+
+  const resetStudioState = useCallback(() => {
+    setOpenTabs([]);
+    setActiveTabKey("");
+    setRealProgram(null);
+    setGcodeProgram(null);
+    setGcodeText(null);
+    setInspectTrajectory(null);
+    setSourceName("");
+    setSourceFileId(null);
+    setSourceBase64(null);
+    setActiveCcmName(null);
+    setActiveCcmFileId(null);
+    setActiveFolder("");
+    setVirtualDatums([]);
+    setSelectedDatumId(null);
+    setPlaying(false);
+    setHasProject(false);
+  }, []);
+
+  const startProject = useCallback(
+    async (selectedMachineId: string) => {
+      setBusy(true);
+      try {
+        await runCommand("file.new", { machineId: selectedMachineId }, false);
+        setOpenTabs([
+          {
+            key: "project:new",
+            name: t("tab.untitled"),
+            folder: "",
+            format: "ccm",
+            origin: "local",
+          },
+        ]);
+        setActiveTabKey("project:new");
+        setActiveCcmName(null);
+        setActiveCcmFileId(null);
+      } catch (err) {
+        setStatusMessage({ text: (err as Error).message, isError: true });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [runCommand, t]
+  );
+
+  const closeProject = useCallback(async () => {
+    setBusy(true);
+    setStatusMessage({ text: "", isError: false });
+    try {
+      await runCommand("file.close", {}, false);
+      resetStudioState();
+      try {
+        const recent = await listRecentFiles();
+        setRecentFiles(recent);
+      } catch {
+        // Recent list is optional on the start screen.
+      }
+    } catch (err) {
+      setStatusMessage({ text: (err as Error).message, isError: true });
+    } finally {
+      setBusy(false);
+    }
+  }, [resetStudioState, runCommand]);
 
   const switchToTab = useCallback(
     async (tab: OpenDocumentTab) => {
@@ -578,27 +546,11 @@ export function useCamStore() {
       const remaining = openTabs.filter((tab) => tab.key !== key);
       setOpenTabs(remaining);
       if (key !== activeTabKey) return;
-
       const next = remaining[remaining.length - 1];
       if (!next) {
-        setActiveTabKey("");
-        setOriginalReal(null);
-        setRealProgram(null);
-        setVirtualProgram(null);
-        setRealHistory({ past: [], future: [] });
-        setVirtHistory({ past: [], future: [] });
-        setSourceName("");
-        setSourceFileId(null);
-        setSourceBase64(null);
-        setActiveCcmName(null);
-        setActiveCcmFileId(null);
-        setActiveFolder("");
-        setVirtualDatums([]);
-        setSelectedDatumId(null);
-        setPlaying(false);
+        await closeProject();
         return;
       }
-
       if (next.fileId) {
         const res = await loadFileByHandle(next.fileId);
         await applyLoadedResponse(res, next.origin);
@@ -607,92 +559,53 @@ export function useCamStore() {
         await applyLoadedResponse(res, "workspace");
       }
     },
-    [activeTabKey, applyLoadedResponse, openTabs]
+    [activeTabKey, applyLoadedResponse, closeProject, openTabs]
   );
 
   useEffect(() => {
-    if (didInitRef.current) return;
-    didInitRef.current = true;
-    let mounted = true;
+    let cancelled = false;
     (async () => {
       try {
-        const [caps, files, profs] = await Promise.all([
+        const [caps, files, profs, inspect] = await Promise.all([
           getCapabilities().catch(() => ({ desktopMode: false, recentFilesSupported: false, configStore: "appdata" })),
           listWorkspaceFiles(),
           listToolProfiles(),
+          inspectSession(),
         ]);
-        if (!mounted) return;
+        if (cancelled) return;
         setDesktopMode(caps.desktopMode);
         setWorkspaceFiles(files);
         setToolProfiles(profs);
+        applyInspectRef.current(inspect, false);
 
-        let recent: RecentFileItem[] = [];
         if (caps.recentFilesSupported) {
           try {
-            recent = await listRecentFiles();
-            if (mounted) setRecentFiles(recent);
+            const recent = await listRecentFiles();
+            if (!cancelled) setRecentFiles(recent);
           } catch {
-            recent = [];
+            if (!cancelled) setRecentFiles([]);
           }
         }
-
-        const existingRecent = recent.find((item) => item.exists);
-        if (existingRecent) {
-          const res = await openRecentFileOnServer(existingRecent.id);
-          if (mounted) await applyLoadedRef.current(res, "desktop", files, existingRecent.id);
-          return;
-        }
-
-        const firstTp = files.find((f) => f.format === "tp") || files[0];
-        if (firstTp) {
-          const res = await loadWorkspaceFile(firstTp.name);
-          if (mounted) await applyLoadedRef.current(res, "workspace", files);
-        }
+        if (!cancelled) setSessionReady(true);
       } catch (err) {
-        if (mounted) setStatusMessage({ text: (err as Error).message, isError: true });
+        if (!cancelled) {
+          setStatusMessage({ text: (err as Error).message, isError: true });
+          setSessionReady(true);
+        }
       }
     })();
     return () => {
-      mounted = false;
+      cancelled = true;
     };
   }, []);
 
-  const mutateActiveProgram = useCallback(
-    (mutator: (draft: TpProgram) => void, pushHistory = true) => {
-      if (!activeProgram) return;
-      const prevSnap = cloneProgram(activeProgram);
-      const next = cloneProgram(activeProgram);
-      mutator(next);
-      if (pushHistory) {
-        setActiveHistory((h) => ({
-          past: [...h.past.slice(-(SIM_CONSTANTS.MAX_UNDO_HISTORY - 1)), prevSnap],
-          future: [],
-        }));
-      }
-      setActiveProgram(next);
-    },
-    [activeProgram, setActiveHistory, setActiveProgram]
-  );
-
   const undo = useCallback(() => {
-    if (!activeProgram || activeHistory.past.length === 0) return;
-    const previous = activeHistory.past[activeHistory.past.length - 1];
-    setActiveHistory((h) => ({
-      past: h.past.slice(0, -1),
-      future: [cloneProgram(activeProgram), ...h.future],
-    }));
-    setActiveProgram(previous);
-  }, [activeHistory.past, activeProgram, setActiveHistory, setActiveProgram]);
+    void runCommand("edit.undo");
+  }, [runCommand]);
 
   const redo = useCallback(() => {
-    if (!activeProgram || activeHistory.future.length === 0) return;
-    const next = activeHistory.future[0];
-    setActiveHistory((h) => ({
-      past: [...h.past, cloneProgram(activeProgram)],
-      future: h.future.slice(1),
-    }));
-    setActiveProgram(next);
-  }, [activeHistory.future, activeProgram, setActiveHistory, setActiveProgram]);
+    void runCommand("edit.redo");
+  }, [runCommand]);
 
   const syncActiveLine = useCallback(
     (lineNumber: number) => {
@@ -708,10 +621,10 @@ export function useCamStore() {
   const seekTime = useCallback(
     (timeSec: number) => {
       setPlaying(false);
-      const t = Math.max(0, Math.min(trajectory.totalDuration, timeSec));
-      setCurrentTime(t);
+      const next = Math.max(0, Math.min(trajectory.totalDuration, timeSec));
+      setCurrentTime(next);
       setSeekSeq((s) => s + 1);
-      const pose = evaluateAtTime(trajectory, t);
+      const pose = evaluateAtTime(trajectory, next);
       if (pose) {
         setActiveLineNumber(pose.line.lineNumber);
         if (pose.line.kind === "motion" && pose.line.posType === "P" && pose.line.posIndex) {
@@ -768,253 +681,122 @@ export function useCamStore() {
 
   const updateLine = useCallback(
     (lineNumber: number, patch: Partial<TpLine>) => {
-      mutateActiveProgram((draft) => {
-        const line = draft.lines.find((l) => l.lineNumber === lineNumber);
-        if (!line) return;
-        Object.assign(line, patch);
-        if (line.kind === "motion") {
-          line.text = formatMotionLineText(line);
-        } else if (line.kind === "remark") {
-          const prefix = line.commented ? "//" : "";
-          line.text = `${prefix}!${line.remarkText ?? ""}`;
-        } else if (line.kind === "call") {
-          const prefix = line.commented ? "//" : "";
-          line.text = `${prefix}CALL ${line.callTarget ?? ""}`;
-        } else if (line.kind === "wait" && line.waitSec !== undefined) {
-          const prefix = line.commented ? "//" : "";
-          line.text = `${prefix}WAIT   ${line.waitSec.toFixed(2)}(sec)`;
-        }
-      });
+      if (cncEnabled) {
+        if (patch.text === undefined) return;
+        void runCommand("cnc.line.update", { lineNumber, text: patch.text });
+        return;
+      }
+      void runCommand("fanuc.line.update", { lineNumber, patch });
     },
-    [mutateActiveProgram]
+    [cncEnabled, runCommand]
   );
 
   const insertLine = useCallback(
     (kind: NewLineKind) => {
-      if (!activeProgram) return;
-      let createdLineNum = 1;
-      mutateActiveProgram((draft) => {
-        const afterIdx = draft.lines.findIndex((l) => l.lineNumber === activeLineNumber);
-        const insertAt = afterIdx === -1 ? draft.lines.length : afterIdx + 1;
-        const posId = selectedPosId && draft.positions[String(selectedPosId)] ? selectedPosId : firstCartesianPosId(draft);
-        let newLine: TpLine;
-
-        if (kind === "motion") {
-          newLine = {
-            lineNumber: insertAt + 1,
-            origLineNumber: null,
-            kind: "motion",
-            commented: false,
-            motionType: "L",
-            posType: "P",
-            posIndex: posId,
-            speed: 100,
-            speedUnit: "mm/sec",
-            termType: "FINE",
-            termValue: 0,
-            weldAction: null,
-            weldParams: null,
-            text: "",
-          };
-          newLine.text = formatMotionLineText(newLine);
-        } else if (kind === "remark") {
-          newLine = { lineNumber: insertAt + 1, origLineNumber: null, kind: "remark", commented: false, remarkText: "COMMENT", text: "!COMMENT" };
-        } else if (kind === "call") {
-          newLine = { lineNumber: insertAt + 1, origLineNumber: null, kind: "call", commented: false, callTarget: "HOME", text: "CALL HOME" };
-        } else if (kind === "wait") {
-          newLine = { lineNumber: insertAt + 1, origLineNumber: null, kind: "wait", commented: false, waitSec: 1.0, text: "WAIT   1.00(sec)" };
-        } else {
-          newLine = { lineNumber: insertAt + 1, origLineNumber: null, kind: "blank", commented: false, text: "" };
-        }
-
-        draft.lines.splice(insertAt, 0, newLine);
-        draft.lines = renumberLines(draft.lines);
-        createdLineNum = insertAt + 1;
+      const command = cncEnabled
+        ? runCommand("cnc.line.insert", { afterLine: activeLineNumber })
+        : runCommand("fanuc.line.insert", {
+            kind,
+            afterLine: activeLineNumber,
+            selectedPosId,
+          });
+      void command.then((res) => {
+        const lineNumber = (res.result as { lineNumber?: number } | undefined)?.lineNumber;
+        if (lineNumber) setActiveLineNumber(lineNumber);
       });
-      setActiveLineNumber(createdLineNum);
     },
-    [activeLineNumber, activeProgram, mutateActiveProgram, selectedPosId]
+    [activeLineNumber, cncEnabled, runCommand, selectedPosId]
   );
 
   const duplicateLine = useCallback(
     (lineNumber: number) => {
-      if (!activeProgram) return;
-      let targetLn = lineNumber;
-      mutateActiveProgram((draft) => {
-        const idx = draft.lines.findIndex((l) => l.lineNumber === lineNumber);
-        if (idx === -1) return;
-        const copy = cloneProgram({ header: draft.header, lines: [draft.lines[idx]], positions: {}, warnings: [] }).lines[0];
-        draft.lines.splice(idx + 1, 0, copy);
-        draft.lines = renumberLines(draft.lines);
-        targetLn = idx + 2;
+      void runCommand("fanuc.line.duplicate", { lineNumber }).then((res) => {
+        const next = (res.result as { lineNumber?: number } | undefined)?.lineNumber;
+        if (next) setActiveLineNumber(next);
       });
-      setActiveLineNumber(targetLn);
     },
-    [activeProgram, mutateActiveProgram]
+    [runCommand]
   );
 
   const deleteLine = useCallback(
     (lineNumber: number) => {
-      if (!activeProgram || activeProgram.lines.length <= 1) return;
-      let nextActive = 1;
-      mutateActiveProgram((draft) => {
-        const idx = draft.lines.findIndex((l) => l.lineNumber === lineNumber);
-        if (idx === -1) return;
-        draft.lines.splice(idx, 1);
-        draft.lines = renumberLines(draft.lines);
-        nextActive = draft.lines[Math.min(idx, draft.lines.length - 1)].lineNumber;
-      });
-      setActiveLineNumber(nextActive);
+      void runCommand(cncEnabled ? "cnc.line.delete" : "fanuc.line.delete", { lineNumber });
     },
-    [activeProgram, mutateActiveProgram]
+    [cncEnabled, runCommand]
   );
 
   const moveLine = useCallback(
     (lineNumber: number, delta: -1 | 1) => {
-      if (!activeProgram) return;
-      let movedLn = lineNumber;
-      mutateActiveProgram((draft) => {
-        const idx = draft.lines.findIndex((l) => l.lineNumber === lineNumber);
-        const nextIdx = idx + delta;
-        if (idx === -1 || nextIdx < 0 || nextIdx >= draft.lines.length) return;
-        const [item] = draft.lines.splice(idx, 1);
-        draft.lines.splice(nextIdx, 0, item);
-        draft.lines = renumberLines(draft.lines);
-        movedLn = nextIdx + 1;
+      void runCommand(cncEnabled ? "cnc.line.move" : "fanuc.line.move", { lineNumber, delta }).then((res) => {
+        const next = (res.result as { lineNumber?: number } | undefined)?.lineNumber;
+        if (next) setActiveLineNumber(next);
       });
-      setActiveLineNumber(movedLn);
     },
-    [activeProgram, mutateActiveProgram]
+    [cncEnabled, runCommand]
   );
 
   const toggleCommentLine = useCallback(
     (lineNumber: number) => {
-      mutateActiveProgram((draft) => {
-        const line = draft.lines.find((l) => l.lineNumber === lineNumber);
-        if (!line || line.kind === "blank") return;
-        line.commented = !line.commented;
-        if (line.kind === "motion") {
-          line.text = formatMotionLineText(line);
-        } else {
-          line.text = line.commented
-            ? `//${line.text.replace(/^\/\//, "")}`
-            : line.text.replace(/^\/\//, "");
-        }
-      });
+      void runCommand(cncEnabled ? "cnc.line.comment" : "fanuc.line.comment", { lineNumber });
     },
-    [mutateActiveProgram]
+    [cncEnabled, runCommand]
   );
 
   const updatePosition = useCallback(
-    (posId: number, patch: Partial<TpCartesianPosition>, pushHistory = true) => {
-      mutateActiveProgram((draft) => {
-        const pos = draft.positions[String(posId)];
-        if (!pos || pos.kind !== "cartesian") return;
-        Object.assign(pos, patch);
-      }, pushHistory);
+    (posId: number, patch: Partial<TpCartesianPosition>, _pushHistory = true) => {
+      if (cncEnabled) {
+        void runCommand("cnc.pose.set", { lineNumber: posId, x: patch.x, y: patch.y, z: patch.z });
+        return;
+      }
+      void runCommand("fanuc.pose.set", { posId, ...patch });
     },
-    [mutateActiveProgram]
+    [cncEnabled, runCommand]
+  );
+
+  const updateGcodePose = useCallback(
+    (lineNumber: number, patch: { x?: number; y?: number; z?: number; feed?: number }) => {
+      void runCommand("cnc.pose.set", { lineNumber, ...patch });
+    },
+    [runCommand]
   );
 
   const beginGizmoDrag = useCallback(() => {
-    if (!activeProgram || dragUndoPushedRef.current) return;
-    const snap = cloneProgram(activeProgram);
-    setActiveHistory((h) => ({
-      past: [...h.past.slice(-(SIM_CONSTANTS.MAX_UNDO_HISTORY - 1)), snap],
-      future: [],
-    }));
-    dragUndoPushedRef.current = true;
-  }, [activeProgram, setActiveHistory]);
-
-  const endGizmoDrag = useCallback(() => {
-    dragUndoPushedRef.current = false;
+    void executeCommand("edit.drag.begin");
   }, []);
 
-  const addOrClonePosition = useCallback(
-    (sourcePosId: number | null) => {
-      if (!activeProgram) return null;
-      let newId = 1;
-      mutateActiveProgram((draft) => {
-        newId = nextFreePosId(draft);
-        const refPos = sourcePosId ? draft.positions[String(sourcePosId)] : null;
-        const base: TpCartesianPosition =
-          refPos && refPos.kind === "cartesian"
-            ? { ...refPos, id: newId, z: refPos.z + 10 }
-            : {
-                id: newId,
-                kind: "cartesian",
-                group: 1,
-                uf: 1,
-                ut: 1,
-                x: 0,
-                y: 0,
-                z: 0,
-                w: 0,
-                p: 0,
-                r: 0,
-                turns: [0, 0, 0],
-                configByte: 0x31,
-                extAxisDeg: null,
-              };
-        draft.positions[String(newId)] = base;
-        const line = draft.lines.find((l) => l.lineNumber === activeLineNumber);
-        if (line?.kind === "motion") {
-          line.posType = "P";
-          line.posIndex = newId;
-          line.text = formatMotionLineText(line);
-        }
-      });
-      setSelectedPosId(newId);
-      return newId;
-    },
-    [activeLineNumber, activeProgram, mutateActiveProgram]
-  );
+  const endGizmoDrag = useCallback(() => {
+    void runCommand("edit.drag.end");
+  }, [runCommand]);
 
-  const switchEnvironment = useCallback(
-    (mode: EnvMode) => {
-      if (!realProgram || mode === envMode) return;
-      if (mode === "virtual") {
-        setVirtualProgram(deriveVirtualProgram(realProgram, toolOffset, toolScope, customToolPointIds));
-        setVirtHistory({ past: [], future: [] });
-        setEnvMode("virtual");
-      } else {
-        setEnvMode("real");
-      }
-      setPlaying(false);
+  const addOrClonePosition = useCallback(
+    (sourcePosId?: number | null) => {
+      void runCommand("fanuc.position.add", { sourcePosId: sourcePosId ?? undefined }).then((res) => {
+        const posId = (res.result as { posId?: number } | undefined)?.posId;
+        if (posId) setSelectedPosId(posId);
+      });
     },
-    [customToolPointIds, envMode, realProgram, toolOffset, toolScope]
+    [runCommand]
   );
 
   const updateToolOffset = useCallback(
     (patch: Partial<ToolOffset>) => {
-      const next = { ...toolOffset, ...patch };
-      setToolOffsetState(next);
-      if (envMode === "virtual" && realProgram) {
-        setVirtualProgram(deriveVirtualProgram(realProgram, next, toolScope, customToolPointIds));
-      }
+      void runCommand("welding.tool.set", { ...toolOffset, ...patch });
     },
-    [customToolPointIds, envMode, realProgram, toolOffset, toolScope]
+    [runCommand, toolOffset]
   );
 
   const updateToolScope = useCallback(
     (scope: ToolScope) => {
-      setToolScopeState(scope);
-      if (envMode === "virtual" && realProgram) {
-        setVirtualProgram(deriveVirtualProgram(realProgram, toolOffset, scope, customToolPointIds));
-      }
+      void runCommand("welding.tool.set", { scope });
     },
-    [customToolPointIds, envMode, realProgram, toolOffset]
+    [runCommand]
   );
 
   const toggleCustomPoint = useCallback(
     (posId: number, checked: boolean) => {
-      const nextCustom = { ...customToolPointIds, [posId]: checked };
-      setCustomToolPointIds(nextCustom);
-      if (envMode === "virtual" && realProgram) {
-        setVirtualProgram(deriveVirtualProgram(realProgram, toolOffset, toolScope, nextCustom));
-      }
+      void runCommand("welding.custom.toggle", { posId, checked });
     },
-    [customToolPointIds, envMode, realProgram, toolOffset, toolScope]
+    [runCommand]
   );
 
   const selectToolProfile = useCallback(
@@ -1022,7 +804,7 @@ export function useCamStore() {
       setSelectedProfileId(profileId);
       const prof = toolProfiles.find((p) => p.id === profileId);
       if (!prof) return;
-      const nextOff: ToolOffset = {
+      void runCommand("welding.tool.set", {
         frame: prof.frame,
         dx: prof.dx,
         dy: prof.dy,
@@ -1030,15 +812,10 @@ export function useCamStore() {
         dw: prof.dw,
         dp: prof.dp,
         dr: prof.dr,
-      };
-      const nextScope = prof.scope ?? toolScope;
-      setToolOffsetState(nextOff);
-      setToolScopeState(nextScope);
-      if (envMode === "virtual" && realProgram) {
-        setVirtualProgram(deriveVirtualProgram(realProgram, nextOff, nextScope, customToolPointIds));
-      }
+        scope: prof.scope ?? toolScope,
+      });
     },
-    [customToolPointIds, envMode, realProgram, toolProfiles, toolScope]
+    [runCommand, toolProfiles, toolScope]
   );
 
   const saveToolProfile = useCallback(
@@ -1064,87 +841,74 @@ export function useCamStore() {
 
   const deleteToolProfile = useCallback(
     async (id: string) => {
-      setStatusMessage({ text: "", isError: false });
       try {
         const profs = await deleteToolProfileOnServer(id);
         setToolProfiles(profs);
-        setSelectedProfileId("");
+        if (selectedProfileId === id) setSelectedProfileId("");
         setStatusMessage({ text: t("msg.profileDeleted"), isError: false });
       } catch (err) {
         setStatusMessage({ text: (err as Error).message, isError: true });
       }
     },
-    [t]
+    [selectedProfileId, t]
   );
 
   const revertAllEdits = useCallback(() => {
-    if (!originalReal) return;
-    if (envMode === "virtual" && realProgram) {
-      setVirtualProgram(deriveVirtualProgram(realProgram, toolOffset, toolScope, customToolPointIds));
-      setVirtHistory({ past: [], future: [] });
-      setStatusMessage({ text: t("msg.virtualReset"), isError: false });
-    } else {
-      setRealProgram(cloneProgram(originalReal));
-      setRealHistory({ past: [], future: [] });
+    void (async () => {
+      let inspect = await inspectSession();
+      while (inspect.canUndo) {
+        const res = await executeCommand("edit.undo");
+        inspect = res.inspect ?? (await inspectSession());
+      }
+      applyInspect(inspect, true);
       setStatusMessage({ text: t("msg.editsReverted"), isError: false });
-    }
-  }, [customToolPointIds, envMode, originalReal, realProgram, t, toolOffset, toolScope]);
+    })();
+  }, [applyInspect, t]);
 
   const buildTpEditsPayload = useCallback((): Record<string, unknown> | null => {
     if (!activeProgram) return null;
     const positionsPayload: Record<string, unknown> = {};
-    const selectedIds = resolveScopePointIds(activeProgram, toolScope, customToolPointIds);
-    const applyErrorBack = envMode === "virtual" && hasNonZeroOffset(toolOffset);
-
     for (const key of Object.keys(activeProgram.positions)) {
       const pos = activeProgram.positions[key];
       if (!pos || pos.kind !== "cartesian") continue;
-      if (applyErrorBack && selectedIds.has(pos.id)) {
-        positionsPayload[key] = {
-          ...transformPoseWithOffset(pos, toolOffset, toolOffset.frame, 1),
-          turns: pos.turns,
-        };
-      } else {
-        positionsPayload[key] = {
-          x: pos.x,
-          y: pos.y,
-          z: pos.z,
-          w: pos.w,
-          p: pos.p,
-          r: pos.r,
-          turns: pos.turns,
-        };
-      }
+      positionsPayload[key] = {
+        x: pos.x,
+        y: pos.y,
+        z: pos.z,
+        w: pos.w,
+        p: pos.p,
+        r: pos.r,
+        turns: pos.turns,
+      };
     }
     return { programLines: activeProgram.lines, positions: positionsPayload };
-  }, [activeProgram, customToolPointIds, envMode, toolOffset, toolScope]);
+  }, [activeProgram]);
 
   const applySavedTpResult = useCallback(
     async (res: { fileId?: string; filename: string; folder?: string; size: number; program: TpProgram }) => {
-      const nextFileId = res.fileId ?? null;
       await refreshFiles();
-      initializeProgramState(res.program, res.filename, "server", null, true);
-      setSourceFileId(nextFileId);
+      await refreshInspect(true);
+      setSourceFileId(res.fileId ?? null);
       setActiveFolder(res.folder ?? "");
-      if (nextFileId) {
+      if (res.fileId) {
         upsertOpenTab({
-          key: `fid:${nextFileId}`,
+          key: `fid:${res.fileId}`,
           name: res.filename,
           folder: res.folder,
           format: "tp",
           origin: "desktop",
-          fileId: nextFileId,
+          fileId: res.fileId,
         });
       }
       setStatusMessage({
-        text: t(envMode === "virtual" ? "msg.compiledRealTp" : "msg.savedFile", {
+        text: t("msg.savedFile", {
           name: res.filename,
           size: res.size,
         }),
         isError: false,
       });
     },
-    [envMode, initializeProgramState, refreshFiles, t, upsertOpenTab]
+    [refreshFiles, refreshInspect, t, upsertOpenTab]
   );
 
   const saveTp = useCallback(
@@ -1153,11 +917,6 @@ export function useCamStore() {
       if (!edits) return false;
       const cleanTarget = /\.tp$/i.test(targetName.trim()) ? targetName.trim() : `${targetName.trim()}.TP`;
       setBusy(true);
-      setStatusMessage({
-        text: envMode === "virtual" ? t("msg.compilingRealTp") : t("msg.saving"),
-        isError: false,
-      });
-
       try {
         const res = await saveTpOnServer({
           sourceFileId: sourceFileId ?? undefined,
@@ -1177,32 +936,24 @@ export function useCamStore() {
         setBusy(false);
       }
     },
-    [applySavedTpResult, buildTpEditsPayload, envMode, sourceBase64, sourceFileId, sourceMode, sourceName, t]
+    [applySavedTpResult, buildTpEditsPayload, sourceBase64, sourceFileId, sourceMode, sourceName]
   );
 
   const saveTpViaDialog = useCallback(async (): Promise<boolean> => {
     const edits = buildTpEditsPayload();
     if (!edits) return false;
     const stem = (sourceName || activeProgram?.header.name || "program").replace(/\.[^.]+$/, "");
-    const suggestedName = `${stem}.TP`;
     setBusy(true);
-    setStatusMessage({
-      text: envMode === "virtual" ? t("msg.compilingRealTp") : t("msg.saving"),
-      isError: false,
-    });
     try {
       const res = await saveTpWithDialog({
         currentFileId: (sourceFileId ?? activeCcmFileId) ?? undefined,
         sourceFileId: sourceFileId ?? undefined,
         sourceName: !sourceFileId && sourceMode === "server" && /\.tp$/i.test(sourceName) ? sourceName : undefined,
         sourceBase64: sourceBase64 || undefined,
-        suggestedName,
+        suggestedName: `${stem}.TP`,
         edits,
       });
-      if (res.cancelled) {
-        setStatusMessage({ text: "", isError: false });
-        return false;
-      }
+      if (res.cancelled) return false;
       await applySavedTpResult(res);
       return true;
     } catch (err) {
@@ -1211,24 +962,12 @@ export function useCamStore() {
     } finally {
       setBusy(false);
     }
-  }, [
-    activeCcmFileId,
-    activeProgram?.header.name,
-    applySavedTpResult,
-    buildTpEditsPayload,
-    envMode,
-    sourceBase64,
-    sourceFileId,
-    sourceMode,
-    sourceName,
-    t,
-  ]);
+  }, [activeCcmFileId, activeProgram?.header.name, applySavedTpResult, buildTpEditsPayload, sourceBase64, sourceFileId, sourceMode, sourceName]);
 
   const downloadLs = useCallback(async () => {
     if (!activeProgram) return;
     const lsText = exportProgramToLs(activeProgram);
     const suggestedName = `${activeProgram.header.name || "PROGRAM"}.LS`;
-
     if (desktopMode) {
       setBusy(true);
       try {
@@ -1247,7 +986,6 @@ export function useCamStore() {
       }
       return;
     }
-
     const blob = new Blob([lsText], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -1263,12 +1001,7 @@ export function useCamStore() {
       if (!edits || !activeProgram) return false;
       const rawTarget = (targetName ?? `${(sourceName || activeProgram.header.name || "PROGRAM").replace(/\.[^.]+$/, "")}.TP`).trim();
       const cleanTarget = /\.tp$/i.test(rawTarget) ? rawTarget : `${rawTarget}.TP`;
-
       setBusy(true);
-      setStatusMessage({
-        text: envMode === "virtual" ? t("msg.compilingRealTp") : t("msg.saving"),
-        isError: false,
-      });
       try {
         const res = await exportTpOnServer({
           sourceFileId: sourceFileId ?? undefined,
@@ -1294,13 +1027,11 @@ export function useCamStore() {
         setBusy(false);
       }
     },
-    [activeProgram, buildTpEditsPayload, envMode, sourceBase64, sourceFileId, sourceMode, sourceName, t]
+    [activeProgram, buildTpEditsPayload, sourceBase64, sourceFileId, sourceMode, sourceName, t]
   );
 
   const exportTp = useCallback(async (): Promise<boolean> => {
-    if (desktopMode) {
-      return saveTpViaDialog();
-    }
+    if (desktopMode) return saveTpViaDialog();
     return downloadTp();
   }, [desktopMode, downloadTp, saveTpViaDialog]);
 
@@ -1353,49 +1084,29 @@ export function useCamStore() {
   }, []);
 
   const regenerateAutoDatums = useCallback(() => {
-    const autos = extractAutoWeldDatums(activeProgram, t("datum.autoPrefix"));
-    setVirtualDatums((prev) => {
-      const manuals = prev.filter((d) => d.source === "manual");
-      return [...autos, ...manuals];
-    });
-    if (autos.length > 0) setSelectedDatumId(autos[0].id);
-  }, [activeProgram, t]);
+    void runCommand("welding.datum.regenerate");
+  }, [runCommand]);
 
   const createManualDatum = useCallback(
     (name: string, pointIds: number[], centerMode: VirtualCenterMode) => {
-      const cleanName = name.trim() || `${t("datum.manualPrefix")} ${virtualDatums.length + 1}`;
-      const id = `manual-${Date.now()}`;
-      const color = DATUM_CONSTANTS.DEFAULT_COLORS[virtualDatums.length % DATUM_CONSTANTS.DEFAULT_COLORS.length];
-      const next: VirtualWeldDatum = {
-        id,
-        name: cleanName,
-        source: "manual",
-        pointIds: [...pointIds],
-        centerMode,
-        visible: true,
-        showPlane: true,
-        showCenter: true,
-        showCircle: true,
-        planeScale: DATUM_CONSTANTS.DEFAULT_PLANE_SCALE,
-        color,
-      };
-      setVirtualDatums((prev) => [...prev, next]);
-      setSelectedDatumId(id);
+      void runCommand("welding.datum.create", { name, pointIds, centerMode });
     },
-    [t, virtualDatums.length]
+    [runCommand]
   );
 
-  const updateDatum = useCallback((id: string, patch: Partial<VirtualWeldDatum>) => {
-    setVirtualDatums((prev) => prev.map((d) => (d.id === id ? { ...d, ...patch } : d)));
-  }, []);
+  const updateDatum = useCallback(
+    (id: string, patch: Partial<VirtualWeldDatum>) => {
+      void runCommand("welding.datum.update", { id, patch });
+    },
+    [runCommand]
+  );
 
-  const deleteDatum = useCallback((id: string) => {
-    setVirtualDatums((prev) => {
-      const remaining = prev.filter((d) => d.id !== id);
-      setSelectedDatumId((curr) => (curr === id ? remaining[0]?.id ?? null : curr));
-      return remaining;
-    });
-  }, []);
+  const deleteDatum = useCallback(
+    (id: string) => {
+      void runCommand("welding.datum.delete", { id });
+    },
+    [runCommand]
+  );
 
   const focusDatumPlane = useCallback(
     (datumId: string) => {
@@ -1414,103 +1125,33 @@ export function useCamStore() {
 
   const centerWeldToOrigin = useCallback(
     async (datumId?: string) => {
-      if (!realProgram) return;
-      let target = datumId
-        ? virtualDatums.find((d) => d.id === datumId)
-        : virtualDatums.find((d) => d.id === selectedDatumId) ?? virtualDatums[0];
-      if (!target) {
-        target = extractAutoWeldDatums(realProgram, t("datum.autoPrefix"))[0];
-      }
-      if (!target) {
-        setStatusMessage({ text: t("msg.noWeldCenter"), isError: true });
-        return;
-      }
-
-      const realEval = evaluateWeldDatum(target, realProgram);
-      if (!realEval.valid) {
-        setStatusMessage({ text: t("msg.noWeldCenter"), isError: true });
-        return;
-      }
-
-      const nextOffset: ToolOffset = {
-        frame: "user",
-        dx: Number(realEval.center.x.toFixed(4)),
-        dy: Number(realEval.center.y.toFixed(4)),
-        dz: Number(realEval.center.z.toFixed(4)),
-        dw: 0,
-        dp: 0,
-        dr: 0,
-      };
-      const nextScope: ToolScope = "weld";
-      const stem = (realProgram.header.name || sourceName.replace(/\.[^.]+$/, "") || "Program").trim();
-      const basePart =
-        virtualDatums.length > 1
-          ? `${stem}_${target.name}_${t("tool.centerProfileSuffix")}`
-          : `${stem}_${t("tool.centerProfileSuffix")}`;
-      const profileName = basePart.slice(0, 64);
-
       setBusy(true);
-      setStatusMessage({ text: "", isError: false });
       try {
-        const profs = await saveToolProfileOnServer({
-          name: profileName,
-          scope: nextScope,
-          ...nextOffset,
-        });
-        setToolProfiles(profs);
-        const saved = profs.find((p) => p.name === profileName);
-        if (saved) setSelectedProfileId(saved.id);
-
-        setToolOffsetState(nextOffset);
-        setToolScopeState(nextScope);
-        setVirtualProgram(deriveVirtualProgram(realProgram, nextOffset, nextScope, customToolPointIds));
-        setVirtHistory({ past: [], future: [] });
-        setEnvMode("virtual");
-        setPlaying(false);
+        await runCommand("welding.center.origin", { datumId });
         setCameraFocusRequest((prev) => ({ mode: "weld", seq: prev.seq + 1 }));
-        setStatusMessage({
-          text: t("msg.weldCentered", {
-            name: profileName,
-            x: nextOffset.dx.toFixed(2),
-            y: nextOffset.dy.toFixed(2),
-            z: nextOffset.dz.toFixed(2),
-          }),
-          isError: false,
-        });
+        setStatusMessage({ text: t("msg.weldCentered", { name: "profile", x: "0", y: "0", z: "0" }), isError: false });
       } catch (err) {
         setStatusMessage({ text: (err as Error).message, isError: true });
       } finally {
         setBusy(false);
       }
     },
-    [customToolPointIds, realProgram, selectedDatumId, sourceName, t, virtualDatums]
+    [runCommand, t]
   );
 
   const applyDatumOrientation = useCallback(
     (datumId: string, target: "selected" | "all", params: TorchOrientationParams) => {
-      const ev = evaluatedDatums.find((e) => e.datum.id === datumId);
-      if (!ev || !ev.valid || !activeProgram) return;
-
-      const candidateIds = target === "selected" ? (selectedPosId ? [selectedPosId] : []) : ev.datum.pointIds;
-      const validIds = candidateIds.filter((pid) => {
-        const pos = activeProgram.positions[String(pid)];
-        return Boolean(pos && pos.kind === "cartesian");
+      void runCommand("welding.orient.apply", {
+        datumId,
+        target,
+        selectedPosId,
+        workAngleDeg: params.workAngleDeg,
+        travelAngleDeg: params.travelAngleDeg,
+        rollDeg: params.rollDeg,
       });
-      if (validIds.length === 0) return;
-
-      mutateActiveProgram((draft) => {
-        for (const pid of validIds) {
-          const pos = draft.positions[String(pid)];
-          if (!pos || pos.kind !== "cartesian") continue;
-          const angles = computeTorchAnglesForDatum(pos, ev, params);
-          pos.w = angles.w;
-          pos.p = angles.p;
-          pos.r = angles.r;
-        }
-      }, true);
-      setStatusMessage({ text: t("msg.orientationApplied", { count: validIds.length }), isError: false });
+      setStatusMessage({ text: t("msg.orientationApplied", { count: 1 }), isError: false });
     },
-    [activeProgram, evaluatedDatums, mutateActiveProgram, selectedPosId, t]
+    [runCommand, selectedPosId, t]
   );
 
   const buildCcmProject = useCallback(
@@ -1529,7 +1170,6 @@ export function useCamStore() {
         },
         program: {
           realProgram: cloneProgram(progToSave),
-          envMode,
         },
         tool: {
           selectedProfileId,
@@ -1560,20 +1200,19 @@ export function useCamStore() {
     [
       activeProgram,
       customToolPointIds,
-      envMode,
       loopPlayback,
       playbackRate,
       projectionMode,
       realProgram,
       selectedProfileId,
+      showAngleChart,
       showGrid,
       showLabels,
+      showPushAngle,
       showShadow,
       showTorch,
-      showVirtualObjects,
-      showPushAngle,
       showTorchAngle,
-      showAngleChart,
+      showVirtualObjects,
       sourceBase64,
       sourceName,
       toolOffset,
@@ -1584,51 +1223,68 @@ export function useCamStore() {
     ]
   );
 
+  const saveGcode = useCallback(
+    async (targetName: string, overwrite: boolean): Promise<boolean> => {
+      if (!gcodeProgram && !gcodeText) return false;
+      const ext = isGcodeProgramName(targetName) ? fileExtension(targetName) : "nc";
+      const cleanTarget = isGcodeProgramName(targetName.trim()) ? targetName.trim() : `${targetName.trim()}.${ext}`;
+      setBusy(true);
+      try {
+        if (overwrite && sourceFileId) {
+          await executeCommand("file.save", { format: ext, fileId: sourceFileId });
+          await refreshInspect(true);
+          setStatusMessage({ text: t("msg.savedFile", { name: cleanTarget, size: (gcodeText ?? "").length }), isError: false });
+          return true;
+        }
+        const res = await executeCommand("file.save", { format: ext, download: true });
+        const b64 =
+          (res as { base64?: string }).base64 ?? (res.result as { base64?: string } | undefined)?.base64;
+        if (!b64) throw new Error(t("msg.saveFailed"));
+        const bytes = new Uint8Array(base64ToArrayBuffer(b64));
+        const blob = new Blob([bytes], { type: "text/plain;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = cleanTarget;
+        a.click();
+        URL.revokeObjectURL(url);
+        setStatusMessage({ text: t("msg.exportedGcode", { name: cleanTarget }), isError: false });
+        return true;
+      } catch (err) {
+        setStatusMessage({ text: (err as Error).message, isError: true });
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [gcodeProgram, gcodeText, refreshInspect, sourceFileId, t]
+  );
+
   const saveCcmProject = useCallback(
-    async (
-      targetName: string,
-      overwrite: boolean,
-      embedWorkpiece: boolean,
-      useNativeDialog = false
-    ): Promise<boolean> => {
-      const project = buildCcmProject(embedWorkpiece);
-      if (!project) return false;
+    async (targetName: string, overwrite: boolean, embedWorkpiece: boolean, useNativeDialog = false): Promise<boolean> => {
+      const project = cncEnabled ? undefined : buildCcmProject(embedWorkpiece);
+      if (!cncEnabled && !project) return false;
       const cleanTarget = /\.ccm$/i.test(targetName.trim()) ? targetName.trim() : `${targetName.trim()}.ccm`;
       setBusy(true);
-      setStatusMessage({ text: t("msg.savingCcm"), isError: false });
       try {
         const res = useNativeDialog
           ? await saveCcmWithDialog({
               currentFileId: activeCcmFileId ?? sourceFileId ?? undefined,
               sourceFileId: sourceFileId ?? undefined,
               suggestedName: cleanTarget,
-              project,
+              project: project ?? undefined,
             })
           : await saveCcmOnServer({
               sourceFileId: sourceFileId ?? undefined,
               targetFileId: overwrite && activeCcmFileId ? activeCcmFileId : undefined,
               targetName: cleanTarget,
               overwrite,
-              project,
+              project: project ?? undefined,
             });
-        if (res.cancelled) {
-          setStatusMessage({ text: "", isError: false });
-          return false;
-        }
-        await refreshFiles();
+        if ("cancelled" in res && res.cancelled) return false;
         setActiveCcmName(res.filename);
         setActiveCcmFileId(res.fileId ?? null);
-        setActiveFolder(res.folder ?? "");
-        if (res.fileId) {
-          upsertOpenTab({
-            key: `fid:${res.fileId}`,
-            name: res.filename,
-            folder: res.folder,
-            format: "ccm",
-            origin: "desktop",
-            fileId: res.fileId,
-          });
-        }
+        await refreshInspect(true);
         setStatusMessage({ text: t("msg.savedCcm", { name: res.filename, size: res.size }), isError: false });
         return true;
       } catch (err) {
@@ -1638,25 +1294,38 @@ export function useCamStore() {
         setBusy(false);
       }
     },
-    [activeCcmFileId, buildCcmProject, refreshFiles, sourceFileId, t, upsertOpenTab]
+    [activeCcmFileId, buildCcmProject, cncEnabled, refreshInspect, sourceFileId, t]
   );
 
   const downloadCcmProject = useCallback(
     (targetName: string, embedWorkpiece: boolean) => {
-      const project = buildCcmProject(embedWorkpiece);
-      if (!project) return;
+      const project = cncEnabled ? null : buildCcmProject(embedWorkpiece);
+      if (!cncEnabled && !project) return;
       const cleanTarget = /\.ccm$/i.test(targetName.trim()) ? targetName.trim() : `${targetName.trim()}.ccm`;
-      const jsonText = JSON.stringify(project, null, 2);
-      const blob = new Blob([jsonText], { type: "application/json;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = cleanTarget;
-      a.click();
-      URL.revokeObjectURL(url);
-      setStatusMessage({ text: t("msg.downloadedCcm", { name: cleanTarget }), isError: false });
+      void (async () => {
+        try {
+          if (project) {
+            await executeCommand("file.open", { filename: cleanTarget, project });
+          }
+          const res = await executeCommand("file.save", { format: "ccm", download: true });
+          const b64 = (res.result as { base64?: string } | undefined)?.base64;
+          if (!b64) throw new Error("Project export failed.");
+          const bytes = new Uint8Array(base64ToArrayBuffer(b64));
+          const blob = new Blob([bytes], { type: "application/json;charset=utf-8" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = cleanTarget;
+          a.click();
+          URL.revokeObjectURL(url);
+          await refreshInspect(true);
+          setStatusMessage({ text: t("msg.downloadedCcm", { name: cleanTarget }), isError: false });
+        } catch (err) {
+          setStatusMessage({ text: (err as Error).message, isError: true });
+        }
+      })();
     },
-    [buildCcmProject, t]
+    [buildCcmProject, cncEnabled, refreshInspect, t]
   );
 
   return {
@@ -1673,7 +1342,6 @@ export function useCamStore() {
     activeProgram,
     activeCcmName,
     activeCcmFileId,
-    envMode,
     trajectory,
     analysis,
     shadowPoints,
@@ -1691,6 +1359,7 @@ export function useCamStore() {
     gizmoMode,
     projectionMode,
     showTorch,
+    showCutter,
     showShadow,
     showLabels,
     showGrid,
@@ -1708,13 +1377,27 @@ export function useCamStore() {
     workpieceBuffer,
     statusMessage,
     busy,
-    canUndo: activeHistory.past.length > 0,
-    canRedo: activeHistory.future.length > 0,
-    dirtyCount: activeHistory.past.length,
+    canUndo,
+    canRedo,
+    dirtyCount,
+    machines,
+    machineId,
+    hasProject,
+    sessionReady,
+    openFormats,
+    fanucEnabled,
+    cncEnabled,
+    weldingEnabled,
+    gcodeProgram,
+    gcodeText,
+    enabledPlugins,
+    startProject,
+    closeProject,
     setInspectorTab,
     setGizmoMode,
     setProjectionMode,
     setShowTorch,
+    setShowCutter,
     setShowShadow,
     setShowLabels,
     setShowGrid,
@@ -1750,10 +1433,10 @@ export function useCamStore() {
     moveLine,
     toggleCommentLine,
     updatePosition,
+    updateGcodePose,
     beginGizmoDrag,
     endGizmoDrag,
     addOrClonePosition,
-    switchEnvironment,
     updateToolOffset,
     updateToolScope,
     toggleCustomPoint,
@@ -1763,6 +1446,7 @@ export function useCamStore() {
     revertAllEdits,
     saveTp,
     saveTpViaDialog,
+    saveGcode,
     exportTp,
     downloadTp,
     saveCcmProject,

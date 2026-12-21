@@ -1,0 +1,11 @@
+[package]
+name = "cellcam-cnc"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cellcam-engine = { workspace = true }
+cellcam-plugin = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

@@ -1,4 +1,3 @@
-export type EnvMode = "real" | "virtual";
 export type GizmoMode = "off" | "translate" | "rotate";
 export type ProjectionMode = "ortho" | "persp";
 export type ToolFrameMode = "tool" | "user";
@@ -81,7 +80,7 @@ export interface TpProgram {
 
 export interface WorkspaceFileItem {
   name: string;
-  format: "tp" | "ls" | "ccm";
+  format: string;
   size: number;
   modified: string;
 }
@@ -95,7 +94,7 @@ export interface ServerCapabilities {
 export interface RecentFileItem {
   id: string;
   name: string;
-  format: "tp" | "ls" | "ccm";
+  format: string;
   folder: string;
   lastOpened: string;
   exists: boolean;
@@ -105,7 +104,7 @@ export interface OpenDocumentTab {
   key: string;
   name: string;
   folder?: string;
-  format: "tp" | "ls" | "ccm";
+  format: string;
   origin: "desktop" | "workspace" | "local";
   fileId?: string;
   recentId?: string;
@@ -156,6 +155,8 @@ export interface WaypointNode {
   endWeldOn: boolean;
 }
 
+export type PathMotionKind = "rapid" | "feed" | "arc";
+
 export interface TrajectorySegment {
   from: TpCartesianPosition;
   to: TpCartesianPosition;
@@ -163,6 +164,7 @@ export interface TrajectorySegment {
   samples: Vec3[];
   lengthMm: number;
   weldOn: boolean;
+  motionType?: PathMotionKind;
   startTime: number;
   endTime: number;
   duration: number;
@@ -265,7 +267,7 @@ export interface EvaluatedWeldDatum {
 
 export interface CcmProjectFile {
   format: "cellcam-project";
-  version: 1;
+  version: 1 | 2;
   savedAt?: string;
   source: {
     filename: string;
@@ -275,7 +277,6 @@ export interface CcmProjectFile {
   };
   program: {
     realProgram: TpProgram;
-    envMode: EnvMode;
   };
   tool: {
     selectedProfileId: string;

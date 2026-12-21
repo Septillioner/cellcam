@@ -21,8 +21,8 @@ CellCAM models virtual weld datums inside `frontend/src/core/weldGeometry.ts` an
 
 When triggering **Center Weld** on a valid evaluated datum `(Cx, Cy, Cz)`:
 
-- Creates or updates a saved **`User Frame`** `ToolProfile` named `<program>_Merkez` with `frame: "user"`, `scope: "weld"`, `dx = Cx`, `dy = Cy`, `dz = Cz`, `dw = 0`, `dp = 0`, `dr = 0`.
-- Switches the application into **Virtual Mode** (`envMode = "virtual"`), stripping `(Cx, Cy, Cz)` from weld-scoped coordinates so the virtual weld center sits at `(0, 0, 0)`.
+- Writes a **User Frame** tool offset with `scope: "weld"`, `dx = -Cx`, `dy = -Cy`, `dz = -Cz`, `dw = 0`, `dp = 0`, `dr = 0`.
+- Leaves the real program coordinates unchanged. The shift preview draws the compensated weld path so the centered pose can be inspected.
 
 ## Torch Orientation (`computeTorchAnglesForDatum`)
 

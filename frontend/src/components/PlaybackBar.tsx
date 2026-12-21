@@ -87,7 +87,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ store }) => {
             const widthPct = (seg.duration / total) * 100;
             return (
               <React.Fragment key={`${seg.line.lineNumber}-${idx}`}>
-                {seg.weldOn && (
+                {(seg.motionType ? seg.motionType !== "rapid" : seg.weldOn) && (
                   <div
                     className="timeline-weld-band"
                     style={{ left: `${leftPct}%`, width: `${widthPct}%` }}

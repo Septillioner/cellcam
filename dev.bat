@@ -3,7 +3,6 @@ setlocal
 set "ROOT=%~dp0"
 set "ENV_DEV=%ROOT%.env.dev"
 set "FRONTEND_DIR=%ROOT%frontend"
-set "SERVER_PY=%ROOT%backend\server.py"
 
 if exist "%ENV_DEV%" (
   for /f "usebackq eol=# tokens=1,* delims==" %%A in ("%ENV_DEV%") do (
@@ -27,7 +26,7 @@ if not exist "%FRONTEND_DIR%\node_modules" (
   popd
 )
 
-start "CellCAM Backend (:%TP_PORT%)" cmd /k "python -u "%SERVER_PY%" --host %TP_HOST% --port %TP_PORT% --no-browser"
+start "CellCAM Host (:%TP_PORT%)" cmd /k "cargo run -p cellcam-host -- --host %TP_HOST% --port %TP_PORT% --no-browser"
 
 for /f "delims=" %%B in ('where msedge chrome 2^>nul') do (
   set "APP_BROWSER=%%B"

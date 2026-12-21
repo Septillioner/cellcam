@@ -12,7 +12,7 @@ export interface LoadedProgramResponse {
   fileId?: string;
   filename: string;
   folder?: string;
-  format: "tp" | "ls" | "ccm";
+  format: string;
   program?: TpProgram;
   rawBase64?: string;
   text?: string;
@@ -98,9 +98,13 @@ export async function openRecentFileOnServer(id: string): Promise<LoadedProgramR
   return postJson<LoadedProgramResponse>("/api/open-recent", { id });
 }
 
-export async function openProgramWithDialog(currentFileId?: string | null): Promise<LoadedProgramResponse> {
+export async function openProgramWithDialog(
+  currentFileId?: string | null,
+  kind: "project" | "program" = "program"
+): Promise<LoadedProgramResponse> {
   return postJson<LoadedProgramResponse>("/api/dialog/open-program", {
     currentFileId: currentFileId || "",
+    kind,
   });
 }
 
@@ -153,7 +157,7 @@ export async function saveCcmOnServer(payload: {
   targetFileId?: string;
   targetName?: string;
   overwrite?: boolean;
-  project: CcmProjectFile;
+  project?: CcmProjectFile;
 }): Promise<SavedCcmResponse> {
   return postJson<SavedCcmResponse>("/api/save-ccm", payload);
 }
@@ -162,7 +166,7 @@ export async function saveCcmWithDialog(payload: {
   currentFileId?: string;
   sourceFileId?: string;
   suggestedName: string;
-  project: CcmProjectFile;
+  project?: CcmProjectFile;
 }): Promise<SavedCcmResponse> {
   return postJson<SavedCcmResponse>("/api/dialog/save-ccm", payload);
 }
